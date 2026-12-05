@@ -1,58 +1,64 @@
 # ComfyUI-H3-Bridge
 
-動画Aと動画Bの中間カット生成や、動画の先頭カット追加、ループ生成、中間区間のリテイク生成などをまとめて行える ComfyUI カスタムノードです。プレビュー、コマ単位トリミングバー、音声波形確認、参照画像・プロンプト保持、Latentアップスケール、デフリッカー、オーバーラップ結合までを1つのノードで扱えます。
+[English README](./README.md)
 
-本カスタムノードは **Gemini** を活用してコーディングしており、ライセンスは **GNU General Public License v3.0 (GPL-3.0)** です（[LICENSE](LICENSE) 参照）。
+**MiniMax-H3** 向けに、動画Aと動画Bの中間ブリッジ生成、先頭カット追加、動画Aの末尾延長（**Video A Extend**）、ループ生成、中間リテイク生成を 1 ノードに統合した ComfyUI カスタムノードです。プレビュー再生、軽量フィルムストリップ＆ON/OFF 切替付きトリミングバー、音声波形表示、I/O 折りたたみボタン、縦リサイズ追従、参照画像・プロンプト保持、アスペクト比連動の Latent アップスケール、デフリッカー、オーバーラップ結合までをまとめて扱えます。
+
+**Nodes 1.0 / Nodes 2.0** 両対応です。
+
+> **※ このカスタムノードは Gemini を活用して作成しました。** ライセンスは **GNU General Public License v3.0 (GPL-3.0)** です（[LICENSE](LICENSE) 参照）。
 
 ---
 
-## 画面構成と各エリアの役割（画像なしテキストガイド）
+## v0.2.0 の主な新機能・改善点
 
-スクリーンショットを見なくても操作できるよう、ノードUIの構成を上から順・左右に分けて説明します。
-
-1. **上部ソケット（入出力）**
-   - **入力（Inputs）**: `model`（`MODEL`）、`clip`（`CLIP`）、`vae_video`（`VAE`）、`vae_audio`（`VAE`）、任意の `prompt_input`（`STRING`）、任意の `latent_upscale_model`（`LATENT_UPSCALE_MODEL`）、任意の `optical_flow_model`（`*`）。
-   - **出力（Outputs）**: `cut_image`（`IMAGE`）、`cut_audio`（`AUDIO`）、`combined_image`（`IMAGE`）、`combined_audio`（`AUDIO`）、`fps`（`FLOAT`）。
-2. **左カラム（タイムライン・トリミングバー・波形・参照画像・プロンプト）**
-   - **上部ステータス＆モードバー**: A・Bridge（秒数とフレーム数）・B の有効時間表示、4つのモード選択ボタン（`ab`、`head_b`、`a_loop`、`a_retake`）、リアルタイム警告／ステータス表示、および現在の処理ステージを表示するプログレスバー（`0%`〜`100%`）を備えています。
-   - **Video A / Bridge / Video B トラック行**:
-     - **Video A / Video B スロット**: ドラッグ＆ドロップまたはフォルダボタンから動画ファイル（例：`sample_clip_a.mp4`、`sample_clip_b.mp4`）を読み込みます。プレビュー映像表示欄の下に独立したコマ単位トリミングバーがあり、`-` / `1.0x` / `+` ズームボタンと左右ハンドルのドラッグでトリミング範囲を指定できます。下部には再生／一時停止、シーク、ミュート、音量操作があります。
-     - **Bridge スロット**: 生成するブリッジの長さ（秒）をスライダーまたは数値入力で指定します。生成フレーム数はトリミング幅ではなく、このブリッジ秒数と `fps` から算出されます。
-   - **音声波形セクション（AUDIO WAVEFORM）**: Video A と Video B の音声波形を表示し、トリミング有効区間やブリッジ位置を視覚的に確認できます。
-   - **参照画像セクション（REFERENCE IMAGES `REF 0`〜`REF 3`）**: 任意の参照画像を最大4スロットまで登録でき、ドロップ・フォルダ選択・クリア（`×`）・スロット間ドラッグ並び替えに対応します。プロンプトと参照画像情報は `localStorage` およびノードプロパティに保持されます。
-   - **プロンプトセクション（PROMPT）**: テキスト入力欄と、`prompt_input`（`STRING`）の接続状態を示すボタンを備えています。
-3. **右カラム（SAMPLER & UPSCALE パネル）**
-   - `overlap_offset`（`5`、`22`、`39`、`56`）、`aspect_ratio`、`megapixels`、`sampler_name`、`scheduler`、`steps`、`cfg`、`noise_seed`（実行後シード更新モード切替付き）、`ref_image_size`、`enable_latent_upscale`、`latent_upscale_steps`、`upscale_width`、`upscale_height`、`enable_deflicker`、`deflicker_strength`、`fps` の各設定と、`Compact` / `Expand` 切替ボタンを配置しています。
+- **Video A Extend（`a_extend`）モード追加**: `Head Cut -> Video B` の逆パターンとして、トリミング後の Video A の後ろを延長生成します（Video B は不要・ロック表示）。
+- **フィルムストリップの軽量化 ＆ `🎞 ON / OFF` トグル**: サムネイル専用のオフスクリーン `<video>` デコーダーと動画全体の固定タイムラインキャッシュを採用し、トリミング操作時のカクつき・再デコードを解消しました。トリムバー上部の `🎞 ON / OFF` ボタンでサムネイル表示自体を切り替えられます（状態保存対応）。
+- **I/O スロット折りたたみボタン（`▾ I/O` / `▸ I/O`）**: 接続数バッジ（例: `(4→2)`）付きで入出力スロットを開閉できます。Nodes 1.0 / 2.0 両対応で、複製や別ワークフロー切替を行っても状態と配線が維持されます。
+- **縦リサイズ追従対応**: ノードを縦に広げたときに内部のプレビュー領域が自動で追従するよう改善しました（Nodes 1.0 / Nodes 2.0 Frontend 1.61+ 両対応）。
+- **アスペクト比に応じた `Upscale W / H` 自動入れ替え**: `Aspect Ratio` を縦長（`9:16` / `3:4`）と横長（`16:9` / `4:3` / `21:9`）の間で切り替えると、`Upscale W` と `Upscale H` を自動で入れ替えます（実行時のバックエンド側にも自動補正を搭載）。
 
 ---
 
 ## ブリッジモードと結合順序
 
-### `ab`（動画A → ブリッジ → 動画B）
-動画A末尾と動画B先頭をガイドにしてブリッジを生成し、`動画A → 生成ブリッジ → 動画B` の順でオーバーラップ結合します。
+- **`ab`（動画A → ブリッジ → 動画B）**: 動画A末尾と動画B先頭をガイドにしてブリッジを生成し、`動画A → 生成ブリッジ → 動画B` の順でオーバーラップ結合します。
+  ![Mode AB](assets/mode_ab.png)
+- **`head_b`（先頭カット追加 → 動画B）**: 動画Aをロックし、動画Bの冒頭へつながる先頭カットを生成して `生成カット → 動画B` の順でオーバーラップ結合します。
+  ![Mode Head B](assets/mode_head_b.png)
+- **`a_extend`（動画A延長 — 動画A → 延長）**: 動画Bをロックし、トリミング後の動画A末尾の `overlap_offset` フレーム＆音声のみを先頭ガイドとして生成し、`動画A → 生成延長` の順でオーバーラップ結合します。
+- **`a_loop`（動画Aループ）**: 動画Bをロックし、動画A末尾を先頭ガイド・動画A先頭を末尾ガイドにして生成します。結合時は生成末尾のオフセット分を削って `動画A + 生成ブリッジ` をオーバーラップ結合するため、リピート再生時に先頭へ自然につながります。
+  ![Mode A Loop](assets/mode_a_loop.png)
+- **`a_retake`（動画Aリテイク）**: 動画Bをロックし、動画Aのトリミング範囲を基準に前半（`[0, a_start]`）・リテイク生成対象（`[a_start, a_end]`）・後半（`[a_end, 1]`）へ分割して再生成・結合します。出力フレーム数と音声長は元の動画Aに合わせて整列されます。
+  - **中間範囲の指定が必須**: 前半・後半の両方が残る範囲（`a_start > 0` かつ `a_end < 1`）を指定してください。端まで選択されている場合はリアルタイムで警告（`Warning: Retake requires interior trim`）が表示され、安全に停止します。
+  ![Mode A Retake](assets/mode_a_retake.png)
 
-### `head_b`（先頭カット追加 → 動画B）
-動画Bの冒頭へつながる先頭カットを生成し、`生成カット → 動画B` の順でオーバーラップ結合します。
+---
 
-### `a_loop`（動画Aループ）
-動画A末尾を先頭ガイド、動画A先頭を末尾ガイドにして生成し、結合時には生成動画末尾のオフセット分を削ったうえで `動画A + 生成ブリッジ` をオーバーラップ結合します。リピート再生時に先頭へ自然につながりやすくなります。
+## 画面構成と各エリアの役割
 
-### `a_retake`（動画Aリテイク）
-動画Aのトリミング範囲を基準に前半（`[0, a_start]`）・生成対象（`[a_start, a_end]`）・後半（`[a_end, 1]`）に分け、リテイクカットを生成したうえで `動画A前半 → 生成リテイク → 動画A後半` の順でオーバーラップ結合し、元の動画Aのフレーム数（例：`134F`）および音声尺に揃えます（末尾付近の繋がりも滑らかになるよう調整済みです）。
-
-- **中間範囲の必須条件**: `a_retake` は「前半＋リテイク範囲＋後半」が残る**中間範囲のみ**を受け付けます。
-- **端まで広げた場合の警告・停止**: トリミングが先頭（`<= 0.005`）または末尾（`>= 0.995`）に触れて前半・後半のどちらかが空になる場合、UI上にリアルタイムで `Warning: Retake requires interior trim` を表示し、実行時は `ValueError: Warning: Retake mode requires an interior range (both before and after trim must remain).` で停止します。
+1. **上部ソケット（入出力）**
+   - **入力（Inputs）**: `model`（`MODEL`）、`clip`（`CLIP`）、`vae_video`（`VAE`）、`vae_audio`（`VAE`）、任意の `prompt_input`（`STRING`）、任意の `latent_upscale_model`（`LATENT_UPSCALE_MODEL`）、任意の `optical_flow_model`（`*`）。
+   - **出力（Outputs）**: `cut_image`（`IMAGE`）、`cut_audio`（`AUDIO`）、`combined_image`（`IMAGE`）、`combined_audio`（`AUDIO`）、`fps`（`FLOAT`）。
+2. **左カラム（タイムライン・トリミングバー・波形・参照画像・プロンプト）**
+   - **上部ステータス＆モードバー**: `▾ I/O` 折りたたみボタン、A・Bridge（または Extend）・B の有効時間表示、5つのモード選択ボタン（`ab` / `head_b` / `a_extend` / `a_loop` / `a_retake`）、処理ステージ連動プログレスバー（`0%`〜`100%`）。
+   - **Video A / Bridge / Video B トラック行**:
+     - **Video A / Video B スロット**: ドラッグ＆ドロップまたはフォルダボタンから動画を読み込みます。プレビュー下に専用トリミングバーがあり、`🎞 ON / OFF` トグル、`-` / `1.0x` / `+` ズーム、左右ハンドルドラッグ（`Shift + クリック` で近い端を移動）、再生・シーク・ミュート・音量操作を備えています。
+     - **Bridge / Extend スロット**: 生成尺（秒）をスライダーまたはクリック数値入力で指定します。
+   - **音声波形セクション（AUDIO WAVEFORM）**: Video A と Video B の音声波形・トリミング有効区間・ブリッジ位置を表示します。
+   - **参照画像セクション（REFERENCE IMAGES `REF 0`〜`REF 3`）**: 任意の参照画像を最大4枚まで登録でき、ドロップ・フォルダ選択・クリア（`×`）・ドラッグ並び替えに対応します。
+   - **プロンプトセクション（PROMPT）**: 複数行プロンプト入力欄と、`prompt_input`（`STRING`）の接続状態切替ボタンを備えています。
+3. **右カラム（SAMPLER & UPSCALE パネル）**
+   - `overlap_offset`（`5` / `22` / `39` / `56`）、`aspect_ratio`、`megapixels`、`sampler_name`、`scheduler`、`steps`、`cfg`、`noise_seed`（実行後シード更新モード：Fixed / +1 / -1 / Randomize）、`ref_image_size`、`enable_latent_upscale`、`latent_upscale_steps`、`upscale_width`、`upscale_height`（アスペクト比連動スワップ対応）、`enable_deflicker`、`deflicker_strength`、`fps`、および `Compact` / `Expand` 切替を配置しています。
 
 ---
 
 ## プログレス表示の流れ
 
-実際の処理パイプラインに沿って、プログレスバーのステージ表示が遷移します。
-
 - `Conditioning...`（15%）: 素材・ガイド読み込みと条件付け準備
 - `Sampling...`（40%〜65%）: サンプリング実行
-- `Upscaling...`（65%）: `enable_latent_upscale` 有効時のLatentアップスケール
-- `VAE decoding...`（82%）: 映像・音声LatentのVAEデコードとリサイズ
+- `Upscaling...`（65%）: `enable_latent_upscale` 有効時の Latent アップスケール
+- `VAE decoding...`（82%）: 映像・音声 Latent の VAE デコードとリサイズ
 - `Deflickering...`（91%）: `enable_deflicker` 有効時のデフリッカー処理
 - `Combining timeline...`（94%）: モードに応じたオーバーラップ結合
 - `Completed`（100%）: 処理完了
@@ -61,14 +67,27 @@
 
 ## 依存モデル未接続時の挙動
 
-- `latent_upscale_model` が未接続の場合、`enable_latent_upscale` が有効でもアップスケール処理をスキップし、ベース解像度のまま処理を継続します。
-- `optical_flow_model` が未接続の場合、`enable_deflicker` が有効でもエラーで停止せず、内蔵の簡易輝度平滑化・フレームブレンドへフォールバックして処理を完了します。
+- `latent_upscale_model` が未接続の場合、`enable_latent_upscale` が有効でもアップスケール処理をスキップしてベース解像度のまま継続します。
+- `optical_flow_model` が未接続の場合、`enable_deflicker` が有効でも停止せず、内蔵の簡易輝度平滑化・フレームブレンドへフォールバックします。
 
 ---
 
 ## 導入手順
 
-1. `ComfyUI-H3-Bridge` フォルダを `ComfyUI/custom_nodes/ComfyUI-H3-Bridge` に配置します。
-2. 必要に応じて依存パッケージをインストールします（`pip install -r requirements.txt`）。
-3. ComfyUI を再起動し、ブラウザでスーパーリロード（`Ctrl+F5` または `Cmd+Shift+R`）を行います。
+1. `ComfyUI/custom_nodes/` に `ComfyUI-H3-Bridge` を配置します：
+   ```bash
+   cd ComfyUI/custom_nodes
+   git clone https://github.com/javawock7618/ComfyUI-H3-Bridge.git
+   ```
+2. 必要に応じて依存パッケージをインストールします：
+   ```bash
+   pip install -r ComfyUI-H3-Bridge/requirements.txt
+   ```
+3. ComfyUI を再起動し、ブラウザを強制リロード（`Ctrl + F5` / `Cmd + Shift + R`）します。
 4. サンプルワークフローは [workflows/ComfyUI-H3-Bridge-example.json](workflows/ComfyUI-H3-Bridge-example.json) を参照してください。
+
+---
+
+## ライセンス
+
+GNU General Public License v3.0（GPL-3.0）— [LICENSE](LICENSE) を参照してください。

@@ -1,53 +1,59 @@
 # ComfyUI-H3-Bridge
 
-A ComfyUI custom node for generating intermediate bridge cuts between Video A and Video B, adding leading head cuts, creating loops, or retaking interior video segments—all with timeline preview, frame-strip trimming, waveform inspection, persistent prompts/reference images, optional latent upscaling and deflickering, and overlap-blended assembly.
+[日本語版 README はこちら](./README.ja.md)
 
-This custom node was coded with **Gemini** and is released under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE).
+An all-in-one ComfyUI custom node for **MiniMax-H3** video bridging: generate intermediate bridges between Video A and Video B, leading head cuts, trailing video extensions (**Video A Extend**), seamless loops, or interior retakes—complete with timeline preview, lightweight frame-strip trimming with ON/OFF toggle, waveform inspection, collapsible I/O slots, vertical resize support, persistent prompts/reference images, optional latent upscaling (with automatic aspect-ratio orientation swap) and deflickering, and overlap-blended assembly.
+
+Compatible with both **Nodes 1.0** and **Nodes 2.0**.
+
+> **Note:** This custom node was created with **Gemini** and is released under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE).
 
 ---
 
-## Overview & Layout (Text Guide)
+## What's New in v0.2.0
 
-Even without viewing screenshots, the node interface is arranged into clear sections:
-
-1. **Top Sockets (Inputs & Outputs)**
-   - **Inputs**: `model` (`MODEL`), `clip` (`CLIP`), `vae_video` (`VAE`), `vae_audio` (`VAE`), optional `prompt_input` (`STRING`), optional `latent_upscale_model` (`LATENT_UPSCALE_MODEL`), and optional `optical_flow_model` (`*`).
-   - **Outputs**: `cut_image` (`IMAGE`), `cut_audio` (`AUDIO`), `combined_image` (`IMAGE`), `combined_audio` (`AUDIO`), and `fps` (`FLOAT`).
-2. **Left Column — Timeline, Trim Bar, Waveform, Reference Images & Prompt**
-   - **Top Status & Mode Bar**: Shows active durations for A, Bridge (`duration` in seconds and frames), and B, mode buttons (`ab`, `head_b`, `a_loop`, `a_retake`), a real-time status/warning readout, and a progress bar (`0%` to `100%`) reflecting the active stage.
-   - **Video A / Bridge / Video B Track Row**:
-     - **Video A & Video B Slots**: Load clips via drag-and-drop or the folder button (e.g., `sample_clip_a.mp4`, `sample_clip_b.mp4`). Each slot has a video preview area above a dedicated frame-strip trim bar with `-` / `1.0x` / `+` zoom buttons and draggable start/end trim handles, plus play/pause, seek, mute, and volume controls.
-     - **Bridge Slot**: Sets the generated bridge duration (`bridgeSec` / `duration`) via slider or direct numeric input. Frame count is computed from this duration and `fps` rather than the source trim width.
-   - **Audio Waveform Section**: Displays waveforms for Video A and Video B with trimmed active segments and the bridge region.
-   - **Reference Images Section (`REF 0`–`REF 3`)**: Four optional image slots supporting file drop, folder selection, clearing (`×`), and drag-and-drop reordering. Prompts and reference image entries are persisted in `localStorage` and node properties.
-   - **Prompt Section**: Multiline prompt box with a `prompt_input` (`STRING`) connection status button.
-3. **Right Column — Sampler & Upscale Panel**
-   - Includes `overlap_offset` (`5`, `22`, `39`, `56`), `aspect_ratio`, `megapixels`, `sampler_name`, `scheduler`, `steps`, `cfg`, `noise_seed` (with post-run seed mode selector), `ref_image_size`, `enable_latent_upscale`, `latent_upscale_steps`, `upscale_width`, `upscale_height`, `enable_deflicker`, `deflicker_strength`, and `fps`, along with a `Compact` / `Expand` toggle.
+- **Video A Extend (`a_extend`) Mode**: The mirror counterpart to `Head Cut -> Video B`. Continues directly after the end of trimmed Video A (`Video A -> Generated Extension`) without requiring Video B.
+- **Lightweight Filmstrip & `🎞 ON / OFF` Toggle**: Uses a dedicated off-screen `<video>` decoder with fixed full-timeline caching so dragging trim handles never triggers stuttering or re-decoding. Includes an `🎞 ON / OFF` button (persisted across reloads) to disable thumbnails completely when desired.
+- **Collapsible I/O Slots (`▾ I/O` / `▸ I/O`)**: Collapse or expand input/output sockets with a live connection-count badge (e.g. `(4→2)`), safe across Nodes 1.0 & Nodes 2.0, copy/paste, and workflow tab switching.
+- **Vertical Resize Support**: Dragging the node taller smoothly expands the internal preview stage across both Nodes 1.0 and Nodes 2.0 (Frontend 1.61+).
+- **Auto-Swap `Upscale W / H` by Aspect Ratio**: Switching `Aspect Ratio` between portrait (`9:16`, `3:4`) and landscape (`16:9`, `4:3`, `21:9`) automatically swaps `Upscale W` and `Upscale H` in the UI, with a matching backend safeguard at runtime.
 
 ---
 
 ## Bridge Modes & Assembly Order
 
-### `ab` (Video A -> Bridge -> Video B)
-Uses Video A tail and Video B head as guides and overlap-blends `Video A -> Generated Bridge -> Video B`.
+- **`ab` (Video A -> Bridge -> Video B)**: Uses Video A tail and Video B head as guides and overlap-blends `Video A -> Generated Bridge -> Video B`.
+  ![Mode AB](assets/mode_ab.png)
+- **`head_b` (Head Cut -> Video B)**: Locks Video A, generates a leading cut into Video B, and overlap-blends `Generated Cut -> Video B`.
+  ![Mode Head B](assets/mode_head_b.png)
+- **`a_extend` (Video A Extend — Video A -> Extend)**: Locks Video B, uses the trailing `overlap_offset` frames and audio of trimmed Video A as the start guide only, and overlap-blends `Video A -> Generated Extension`.
+- **`a_loop` (Video A Loop)**: Locks Video B, uses Video A tail as start guide and Video A head as end guide, trims the trailing overlap portion from the generated segment during assembly, and overlap-blends `Video A + Trimmed Generated Bridge` so repeat playback loops smoothly back to the start.
+  ![Mode A Loop](assets/mode_a_loop.png)
+- **`a_retake` (Video A Retake)**: Locks Video B and splits Video A by trim bounds into leading (`[0, a_start]`), retake (`[a_start, a_end]`), and trailing (`[a_end, 1]`) segments, aligning the output frame count and audio duration to the original Video A.
+  - **Interior range required**: Both leading and trailing segments must remain (`a_start > 0` and `a_end < 1`). Selecting either edge shows a real-time warning (`Warning: Retake requires interior trim`) and halts execution safely.
+  ![Mode A Retake](assets/mode_a_retake.png)
 
-### `head_b` (Head Cut -> Video B)
-Generates a leading cut into Video B and overlap-blends `Generated Cut -> Video B`.
+---
 
-### `a_loop` (Video A Loop)
-Uses Video A tail as start guide and Video A head as end guide, trims the trailing overlap portion from the generated segment during assembly, and overlap-blends `Video A + Trimmed Generated Bridge` so repeat playback loops smoothly back to the start.
+## Overview & Layout
 
-### `a_retake` (Video A Retake)
-Splits Video A by trim bounds into leading (`[0, a_start]`), retake (`[a_start, a_end]`), and trailing (`[a_end, 1]`) segments, generates the retake cut, and overlap-blends `Video A leading -> Generated retake -> Video A trailing` aligned to the original Video A frame count and audio duration (e.g., `134F`) with smooth tail continuity.
-
-- **Interior Range Requirement**: `a_retake` accepts interior trim ranges only (both leading and trailing segments must remain non-empty).
-- **Edge Trim Warning & Stop**: If the trim reaches the start (`<= 0.005`) or end (`>= 0.995`) leaving either side empty, the UI shows `Warning: Retake requires interior trim` in real time and raises `ValueError: Warning: Retake mode requires an interior range (both before and after trim must remain).` when queued.
+1. **Top Sockets (Inputs & Outputs)**
+   - **Inputs**: `model` (`MODEL`), `clip` (`CLIP`), `vae_video` (`VAE`), `vae_audio` (`VAE`), optional `prompt_input` (`STRING`), optional `latent_upscale_model` (`LATENT_UPSCALE_MODEL`), and optional `optical_flow_model` (`*`).
+   - **Outputs**: `cut_image` (`IMAGE`), `cut_audio` (`AUDIO`), `combined_image` (`IMAGE`), `combined_audio` (`AUDIO`), and `fps` (`FLOAT`).
+2. **Left Column — Timeline, Trim Bar, Waveform, Reference Images & Prompt**
+   - **Top Status & Mode Bar**: Collapsible `▾ I/O` button, active duration readout for A / Bridge (or Extend) / B, 5 mode buttons (`ab`, `head_b`, `a_extend`, `a_loop`, `a_retake`), and a live progress bar (`0%`–`100%`).
+   - **Video A / Bridge / Video B Track Row**:
+     - **Video A & Video B Slots**: Load clips via drag-and-drop or the folder button. Includes a preview player above a frame-strip trim bar with `🎞 ON / OFF` toggle, `-` / `1.0x` / `+` zoom controls, draggable trim handles (`Shift + Click` snaps the nearest handle), and playback/volume/mute controls.
+     - **Bridge / Extend Slot**: Sets generated duration (`bridgeSec`) via slider or direct numeric input.
+   - **Audio Waveform Section**: Visualizes Video A and Video B waveforms with active trimmed ranges and the bridge region.
+   - **Reference Images Section (`REF 0`–`REF 3`)**: Four optional image slots supporting drop, folder picker, clear (`×`), and drag-and-drop reordering.
+   - **Prompt Section**: Multiline prompt box with a `prompt_input` (`STRING`) connection indicator and quick connect/unlink button.
+3. **Right Column — Sampler & Upscale Panel**
+   - Controls for `overlap_offset` (`5`, `22`, `39`, `56`), `aspect_ratio`, `megapixels`, `sampler_name`, `scheduler`, `steps`, `cfg`, `noise_seed` (with post-run seed mode selector: Fixed / +1 / -1 / Randomize), `ref_image_size`, `enable_latent_upscale`, `latent_upscale_steps`, `upscale_width`, `upscale_height` (auto-swapped on aspect ratio orientation change), `enable_deflicker`, `deflicker_strength`, and `fps`, plus a `Compact` / `Expand` toggle.
 
 ---
 
 ## Progress Stages
-
-Progress updates follow the execution pipeline:
 
 - `Conditioning...` (15%): Loading media/guides and preparing conditioning
 - `Sampling...` (40%–65%): Running sampling
@@ -62,13 +68,26 @@ Progress updates follow the execution pipeline:
 ## Unconnected Optional Model Fallback
 
 - If `enable_latent_upscale` is enabled without `latent_upscale_model` connected, upscaling is skipped and execution continues at base resolution.
-- If `enable_deflicker` is enabled without `optical_flow_model` connected, execution still completes using built-in temporal luminance smoothing and frame blending when an external deflicker node is not available.
+- If `enable_deflicker` is enabled without `optical_flow_model` connected, execution completes using built-in temporal luminance smoothing and frame blending.
 
 ---
 
 ## Installation
 
-1. Place `ComfyUI-H3-Bridge` inside `ComfyUI/custom_nodes/ComfyUI-H3-Bridge`.
-2. Install dependencies if needed (`pip install -r requirements.txt`).
-3. Restart ComfyUI and hard-refresh your browser (`Ctrl+F5` or `Cmd+Shift+R`).
-4. See [workflows/ComfyUI-H3-Bridge-example.json](workflows/ComfyUI-H3-Bridge-example.json) for a generic example workflow.
+1. Clone or place `ComfyUI-H3-Bridge` inside `ComfyUI/custom_nodes/`:
+   ```bash
+   cd ComfyUI/custom_nodes
+   git clone https://github.com/javawock7618/ComfyUI-H3-Bridge.git
+   ```
+2. Install dependencies if needed:
+   ```bash
+   pip install -r ComfyUI-H3-Bridge/requirements.txt
+   ```
+3. Restart ComfyUI and hard-reload your browser (`Ctrl + F5` / `Cmd + Shift + R`).
+4. See [workflows/ComfyUI-H3-Bridge-example.json](workflows/ComfyUI-H3-Bridge-example.json) for an example workflow.
+
+---
+
+## License
+
+GNU General Public License v3.0 (GPL-3.0) — see [LICENSE](LICENSE).
