@@ -103,63 +103,78 @@ function getDefaultState() {
         refH: DEFAULT_REF_H,
         samplerCollapsed: false,
         seedMode: "randomize",
+        filmstripEnabled: true,
+        slotsCollapsed: false,
     };
 }
 
 function ensureNodeState(node) {
     node.properties = node.properties || {};
-    const savedProp = node.properties.cuih3bSavedState;
-    if (!node.properties.timelineUI && savedProp && typeof savedProp === "object") {
-        node.properties.timelineUI = { ...getDefaultState(), ...savedProp };
-    }
+    const def = getDefaultState();
+    const rawTimeline = (node.properties.timelineUI && typeof node.properties.timelineUI === "object")
+        ? node.properties.timelineUI
+        : null;
+    const rawSaved = (node.properties.cuih3bSavedState && typeof node.properties.cuih3bSavedState === "object")
+        ? node.properties.cuih3bSavedState
+        : null;
 
-    if (!node.properties.timelineUI) {
-        node.properties.timelineUI = getDefaultState();
-    } else {
-        const def = getDefaultState();
-        const cur = node.properties.timelineUI;
-        const rawBridge = cur.bridgeSec !== undefined ? cur.bridgeSec : cur.gapSec;
-        node.properties.timelineUI = {
-            ...def,
-            ...cur,
-            size: Array.isArray(cur.size) && cur.size.length === 2
-                ? [
-                    Math.max(MIN_WIDTH, Number(cur.size[0]) || DEFAULT_WIDTH),
-                    Math.max(MIN_HEIGHT, Number(cur.size[1]) || DEFAULT_HEIGHT),
-                ]
-                : def.size,
-            aTrim: Array.isArray(cur.aTrim) && cur.aTrim.length === 2
-                ? [
-                    clamp(Number(cur.aTrim[0]) || 0, 0, 0.95),
-                    clamp(Number(cur.aTrim[1]) || 1, 0.05, 1),
-                ]
-                : def.aTrim,
-            bTrim: Array.isArray(cur.bTrim) && cur.bTrim.length === 2
-                ? [
-                    clamp(Number(cur.bTrim[0]) || 0, 0, 0.95),
-                    clamp(Number(cur.bTrim[1]) || 1, 0.05, 1),
-                ]
-                : def.bTrim,
-            bridgeSec: Math.max(0.1, Number(rawBridge) || 5.0),
-            bridgeMode: ["ab", "head_b", "a_loop", "a_retake"].includes(cur.bridgeMode) ? cur.bridgeMode : "ab",
-            prompt: typeof cur.prompt === "string" ? cur.prompt : "",
-            videoAName: typeof cur.videoAName === "string" ? cur.videoAName : "",
-            videoBName: typeof cur.videoBName === "string" ? cur.videoBName : "",
-            videoADuration: Math.max(0.1, Number(cur.videoADuration) || 4.0),
-            videoBDuration: Math.max(0.1, Number(cur.videoBDuration) || 4.0),
-            previewH: clamp(Number(cur.previewH) || DEFAULT_PREVIEW_H, MIN_PREVIEW_H, MAX_PREVIEW_H),
-            waveH: clamp(Number(cur.waveH) || DEFAULT_WAVE_H, MIN_WAVE_H, MAX_WAVE_H),
-            promptH: clamp(Number(cur.promptH) || DEFAULT_PROMPT_H, MIN_PROMPT_H, MAX_PROMPT_H),
-            refH: clamp(Number(cur.refH) || DEFAULT_REF_H, MIN_REF_H, MAX_REF_H),
-            samplerCollapsed: Boolean(cur.samplerCollapsed),
-            seedMode: ["fixed", "increment", "decrement", "randomize"].includes(cur.seedMode) ? cur.seedMode : "randomize",
-            refImages: Array.isArray(cur.refImages)
-                ? [0, 1, 2, 3].map((idx) => (typeof cur.refImages[idx] === "string" ? cur.refImages[idx] : ""))
-                : ["", "", "", ""],
-        };
-    }
-    node.properties.cuih3bSavedState = { ...node.properties.timelineUI };
-    return node.properties.timelineUI;
+    const cur = {
+        ...def,
+        ...(rawTimeline || {}),
+        ...(rawSaved || {}),
+    };
+    const rawBridge = cur.bridgeSec !== undefined ? cur.bridgeSec : cur.gapSec;
+    const resolvedCollapsed = typeof node.__jvxSlotsCollapsed === "boolean"
+        ? node.__jvxSlotsCollapsed
+        : (typeof node.properties.cuih3b_slots_collapsed === "boolean"
+            ? node.properties.cuih3b_slots_collapsed
+            : Boolean(cur.slotsCollapsed));
+
+    const normalized = {
+        ...def,
+        ...cur,
+        size: Array.isArray(cur.size) && cur.size.length === 2
+            ? [
+                Math.max(MIN_WIDTH, Number(cur.size[0]) || DEFAULT_WIDTH),
+                Math.max(MIN_HEIGHT, Number(cur.size[1]) || DEFAULT_HEIGHT),
+            ]
+            : def.size,
+        aTrim: Array.isArray(cur.aTrim) && cur.aTrim.length === 2
+            ? [
+                clamp(Number(cur.aTrim[0]) || 0, 0, 0.95),
+                clamp(Number(cur.aTrim[1]) || 1, 0.05, 1),
+            ]
+            : def.aTrim,
+        bTrim: Array.isArray(cur.bTrim) && cur.bTrim.length === 2
+            ? [
+                clamp(Number(cur.bTrim[0]) || 0, 0, 0.95),
+                clamp(Number(cur.bTrim[1]) || 1, 0.05, 1),
+            ]
+            : def.bTrim,
+        bridgeSec: Math.max(0.1, Number(rawBridge) || 5.0),
+        bridgeMode: ["ab", "head_b", "a_extend", "a_loop", "a_retake"].includes(cur.bridgeMode) ? cur.bridgeMode : "ab",
+        prompt: typeof cur.prompt === "string" ? cur.prompt : "",
+        videoAName: typeof cur.videoAName === "string" ? cur.videoAName : "",
+        videoBName: typeof cur.videoBName === "string" ? cur.videoBName : "",
+        videoADuration: Math.max(0.1, Number(cur.videoADuration) || 4.0),
+        videoBDuration: Math.max(0.1, Number(cur.videoBDuration) || 4.0),
+        previewH: clamp(Number(cur.previewH) || DEFAULT_PREVIEW_H, MIN_PREVIEW_H, MAX_PREVIEW_H),
+        waveH: clamp(Number(cur.waveH) || DEFAULT_WAVE_H, MIN_WAVE_H, MAX_WAVE_H),
+        promptH: clamp(Number(cur.promptH) || DEFAULT_PROMPT_H, MIN_PROMPT_H, MAX_PROMPT_H),
+        refH: clamp(Number(cur.refH) || DEFAULT_REF_H, MIN_REF_H, MAX_REF_H),
+        samplerCollapsed: Boolean(cur.samplerCollapsed),
+        seedMode: ["fixed", "increment", "decrement", "randomize"].includes(cur.seedMode) ? cur.seedMode : "randomize",
+        filmstripEnabled: cur.filmstripEnabled !== undefined ? Boolean(cur.filmstripEnabled) : true,
+        slotsCollapsed: resolvedCollapsed,
+        refImages: Array.isArray(cur.refImages)
+            ? [0, 1, 2, 3].map((idx) => (typeof cur.refImages[idx] === "string" ? cur.refImages[idx] : ""))
+            : ["", "", "", ""],
+    };
+
+    node.properties.timelineUI = normalized;
+    node.properties.cuih3bSavedState = { ...normalized };
+    node.properties.cuih3b_slots_collapsed = normalized.slotsCollapsed;
+    return normalized;
 }
 
 async function uploadMediaFile(file) {
@@ -185,14 +200,26 @@ function syncWidgetValue(node, state) {
         ? [0, 1, 2, 3].map((idx) => (typeof state.refImages[idx] === "string" ? state.refImages[idx] : ""))
         : ["", "", "", ""];
     const safePrompt = typeof state.prompt === "string" ? state.prompt : "";
-    node.properties.cuih3bSavedState = {
+    const effectiveSlotsCollapsed = typeof node.__jvxSlotsCollapsed === "boolean"
+        ? node.__jvxSlotsCollapsed
+        : Boolean(state.slotsCollapsed);
+    state.slotsCollapsed = effectiveSlotsCollapsed;
+
+    const snap = {
         ...state,
+        slotsCollapsed: effectiveSlotsCollapsed,
         prompt: safePrompt,
         refImages: [...safeRefs],
         size: Array.isArray(state.size) ? [...state.size] : [DEFAULT_WIDTH, DEFAULT_HEIGHT],
         aTrim: Array.isArray(state.aTrim) ? [...state.aTrim] : [0, 1],
         bTrim: Array.isArray(state.bTrim) ? [...state.bTrim] : [0, 1],
     };
+    node.properties.cuih3bSavedState = { ...snap };
+    node.properties.timelineUI = { ...snap };
+    node.properties.cuih3b_slots_collapsed = effectiveSlotsCollapsed;
+    for (const metaKey of ["aux_id", "cnr_id", "ver"]) {
+        if (node.properties[metaKey] === null) delete node.properties[metaKey];
+    }
     try {
         window.localStorage?.setItem(
             "cuih3b_prompt_ref_v1",
@@ -220,6 +247,8 @@ function syncWidgetValue(node, state) {
         refH: state.refH,
         samplerCollapsed: state.samplerCollapsed,
         seedMode: state.seedMode,
+        filmstripEnabled: state.filmstripEnabled !== false,
+        slotsCollapsed: Boolean(state.slotsCollapsed),
         refImages: Array.isArray(state.refImages) ? [...state.refImages] : ["", "", "", ""],
     });
     if (stateWidget) {
@@ -467,7 +496,9 @@ function createSamplerSidePanel(node, state, onStateChange, onLayoutChange = nul
         border: 1px solid #2d3748;
         border-radius: 5px;
         flex-shrink: 0;
-        align-self: flex-start;
+        align-self: stretch;
+        max-height: 100%;
+        overflow-y: auto;
         box-sizing: border-box;
     `;
 
@@ -510,6 +541,35 @@ function createSamplerSidePanel(node, state, onStateChange, onLayoutChange = nul
     `;
 
     const rowEntries = [];
+
+    function getAspectOrientation(aspectVal) {
+        const m = String(aspectVal || "").match(/(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)/);
+        if (!m) return "square";
+        const rw = parseFloat(m[1]);
+        const rh = parseFloat(m[2]);
+        if (!Number.isFinite(rw) || !Number.isFinite(rh) || rw === rh) return "square";
+        return rw > rh ? "landscape" : "portrait";
+    }
+
+    function syncUpscaleOrientationToAspect(aspectVal) {
+        const ori = getAspectOrientation(aspectVal);
+        if (ori === "square") return;
+        const wEntry = rowEntries.find((e) => e.name === "upscale_width");
+        const hEntry = rowEntries.find((e) => e.name === "upscale_height");
+        if (!wEntry?.w || !hEntry?.w) return;
+        const curW = Math.round(Number(wEntry.w.value) || 0);
+        const curH = Math.round(Number(hEntry.w.value) || 0);
+        if (curW <= 0 || curH <= 0 || curW === curH) return;
+        const needsSwap = (ori === "portrait" && curW > curH) || (ori === "landscape" && curW < curH);
+        if (!needsSwap) return;
+
+        wEntry.w.value = curH;
+        hEntry.w.value = curW;
+        if (wEntry.ctrl) wEntry.ctrl.value = String(curH);
+        if (hEntry.ctrl) hEntry.ctrl.value = String(curW);
+        if (typeof wEntry.w.callback === "function") wEntry.w.callback(curH);
+        if (typeof hEntry.w.callback === "function") hEntry.w.callback(curW);
+    }
 
     function addRow(labelText, widgetName) {
         const w = node.widgets?.find((item) => item.name === widgetName);
@@ -561,6 +621,9 @@ function createSamplerSidePanel(node, state, onStateChange, onLayoutChange = nul
             sel.addEventListener("change", () => {
                 w.value = sel.value;
                 if (typeof w.callback === "function") w.callback(sel.value);
+                if (widgetName === "aspect_ratio") {
+                    syncUpscaleOrientationToAspect(sel.value);
+                }
                 onStateChange();
             });
             rowEntries.push({ name: widgetName, row, w, ctrl: sel });
@@ -1208,7 +1271,738 @@ function createSamplerSidePanel(node, state, onStateChange, onLayoutChange = nul
     return { panel, syncFromWidgets };
 }
 
+// ----------------------------------------------------------------------------
+// Collapsible I/O Slots (Aligned with jvXnodes / H3 Nodes shared spec)
+// ----------------------------------------------------------------------------
+
+const IO_SLOT_PATTERN = /^(model|clip|vae_video|vae_audio|prompt_input|latent_upscale_model|optical_flow_model|cut_image|cut_audio|combined_image|combined_audio|fps)$/i;
+
+function isVueNodesMode() {
+    if (typeof window !== "undefined" && window.LiteGraph && window.LiteGraph.vueNodesMode) {
+        return true;
+    }
+    if (typeof LiteGraph !== "undefined" && LiteGraph.vueNodesMode) {
+        return true;
+    }
+    return false;
+}
+
+function isSizePair(val) {
+    return Array.isArray(val) && val.length >= 2 && Number.isFinite(Number(val[0])) && Number.isFinite(Number(val[1]));
+}
+
+function isLiveGraphNode(node) {
+    if (!node || !node.graph) return false;
+    if (typeof node.graph.getNodeById === "function" && node.id != null) {
+        if (node.graph.getNodeById(node.id) !== node) {
+            return false;
+        }
+    }
+    const g = app.graph;
+    if (g && g === node.graph && Array.isArray(g._nodes) && !g._nodes.includes(node)) {
+        return false;
+    }
+    return true;
+}
+
+const _ioRegistry = new Map();
+let _sharedIoObserver = null;
+let _sharedIoTimer = null;
+let _copyGuardInstalled = false;
+
+function _findNodeCard(node, rootEl) {
+    if (!isLiveGraphNode(node)) return null;
+    if (rootEl && !rootEl.isConnected) return null;
+
+    if (rootEl && typeof rootEl.closest === "function") {
+        const viaLgNode = rootEl.closest(".lg-node, .comfy-node");
+        if (viaLgNode) return viaLgNode;
+    }
+    if (node?.id != null && typeof document !== "undefined") {
+        const matches = document.querySelectorAll(
+            `.lg-node[data-node-id="${node.id}"], .lg-node[data-id="${node.id}"], .comfy-node[data-node-id="${node.id}"], [data-node-id="${node.id}"]`
+        );
+        for (const el of matches) {
+            if (el.querySelector?.('[data-slot-key], [data-slot-name], .lg-slot, .comfy-slot, [class*="slot"]')) {
+                return el;
+            }
+        }
+        if (matches.length > 0) {
+            return matches[0];
+        }
+    }
+    return null;
+}
+
+function _restoreSlotEl(el) {
+    if (!el || !el.style) return;
+    el.style.maxHeight = "";
+    el.style.minHeight = "";
+    el.style.height = "";
+    el.style.overflow = "";
+    el.style.paddingTop = "";
+    el.style.paddingBottom = "";
+    el.style.marginTop = "";
+    el.style.marginBottom = "";
+    el.style.borderTopWidth = "";
+    el.style.borderBottomWidth = "";
+    el.style.opacity = "";
+    el.style.pointerEvents = "";
+    if (el.dataset) {
+        delete el.dataset.jvxIoCollapsed;
+    }
+}
+
+function _collapseSlotEl(el) {
+    if (!el || !el.style) return;
+    el.style.maxHeight = "0px";
+    el.style.minHeight = "0px";
+    el.style.height = "0px";
+    el.style.overflow = "hidden";
+    el.style.paddingTop = "0px";
+    el.style.paddingBottom = "0px";
+    el.style.marginTop = "0px";
+    el.style.marginBottom = "0px";
+    el.style.borderTopWidth = "0px";
+    el.style.borderBottomWidth = "0px";
+    el.style.opacity = "0";
+    el.style.pointerEvents = "none";
+    if (el.dataset) {
+        el.dataset.jvxIoCollapsed = "1";
+    }
+}
+
+function _isHeaderEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const cls = String(el.className || "").toLowerCase();
+    return cls.includes("header") || cls.includes("title");
+}
+
+function _isForbiddenCollapseContainer(el, rootEl, card) {
+    if (!el || el.nodeType !== 1 || el === card) return true;
+    if (rootEl && (el === rootEl || el.contains(rootEl) || rootEl.contains(el))) return true;
+    if (_isHeaderEl(el)) return true;
+
+    const testId = String(el.getAttribute?.("data-testid") || "").toLowerCase();
+    if (testId && !testId.includes("slot")) return true;
+
+    const cls = String(el.className || "").toLowerCase();
+    if (
+        cls.includes("widget") ||
+        cls.includes("node-body") ||
+        cls.includes("node-content") ||
+        cls.includes("inner-wrapper")
+    ) {
+        return true;
+    }
+
+    if (
+        el.querySelector?.(
+            '[class*="widget"], [data-widget-name], .dom-widget, canvas, video, audio, input, select, textarea'
+        )
+    ) {
+        return true;
+    }
+
+    for (const ch of el.children || []) {
+        if (_isHeaderEl(ch)) return true;
+    }
+    return false;
+}
+
+function _applyDomCollapse(node, rootEl, collapsed, slotPattern) {
+    if (typeof document === "undefined" || !isLiveGraphNode(node) || !isVueNodesMode()) return;
+
+    const card = _findNodeCard(node, rootEl);
+    if (!card) return;
+
+    if (!collapsed) {
+        const prev = card.querySelectorAll('[data-jvx-io-collapsed="1"]');
+        for (const el of prev) {
+            _restoreSlotEl(el);
+        }
+        return;
+    }
+
+    const prev = card.querySelectorAll('[data-jvx-io-collapsed="1"]');
+    for (const el of prev) {
+        if (_isForbiddenCollapseContainer(el, rootEl, card)) {
+            _restoreSlotEl(el);
+        }
+    }
+
+    const candidates = new Set();
+    const explicitSlots = card.querySelectorAll(
+        '[data-slot-key], [data-slot-name], .lg-slot, .comfy-slot, .slot-row, [class*="node-slot"], [class*="lg-slot"]'
+    );
+    for (const el of explicitSlots) {
+        if (_isForbiddenCollapseContainer(el, rootEl, card)) continue;
+        candidates.add(el);
+    }
+
+    if (candidates.size === 0) {
+        const leaves = card.querySelectorAll("div, span, li, label");
+        for (const el of leaves) {
+            if (rootEl && (el === rootEl || rootEl.contains(el) || el.contains(rootEl))) continue;
+            if (el.children.length > 2) continue;
+            const t = (el.textContent || "").trim();
+            if (t && slotPattern.test(t)) {
+                const row = el.closest('[class*="slot"], [class*="row"]') || el.parentElement;
+                if (row && !_isForbiddenCollapseContainer(row, rootEl, card)) {
+                    candidates.add(row);
+                }
+            }
+        }
+    }
+
+    if (candidates.size === 0) return;
+
+    const containers = new Set();
+    for (const sc of candidates) {
+        let cur = sc;
+        while (cur.parentElement && cur.parentElement !== card) {
+            const parent = cur.parentElement;
+            if (_isForbiddenCollapseContainer(parent, rootEl, card)) break;
+            cur = parent;
+        }
+        containers.add(cur);
+    }
+
+    for (const c of containers) {
+        _collapseSlotEl(c);
+    }
+}
+
+function _recoverAllTrackedDomWidgets() {
+    for (const [n, cfg] of [..._ioRegistry.entries()]) {
+        if (!isLiveGraphNode(n)) {
+            _ioRegistry.delete(n);
+            continue;
+        }
+        cfg.ensureDomVisible();
+        const isCollapsedNow = cfg.readAuthoritativeCollapsed();
+        if (isVueNodesMode()) {
+            cfg.clearCanvasSlotPositionsOnly();
+            n.widgets_start_y = undefined;
+            _applyDomCollapse(n, cfg.getRoot(), isCollapsedNow, cfg.slotPattern);
+        }
+        cfg.updateButtonLabel();
+        n.setDirtyCanvas?.(true, true);
+    }
+    app.graph?.setDirtyCanvas?.(true, true);
+}
+
+function _ensureCopyGuard() {
+    if (_copyGuardInstalled || typeof document === "undefined") return;
+    _copyGuardInstalled = true;
+
+    const scheduleRecovery = () => {
+        if (_ioRegistry.size === 0) return;
+        queueMicrotask(_recoverAllTrackedDomWidgets);
+        requestAnimationFrame(_recoverAllTrackedDomWidgets);
+        setTimeout(_recoverAllTrackedDomWidgets, 45);
+    };
+
+    document.addEventListener("copy", scheduleRecovery, true);
+    document.addEventListener(
+        "keydown",
+        (e) => {
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && String(e.key || "").toLowerCase() === "c") {
+                scheduleRecovery();
+            }
+        },
+        true
+    );
+}
+
+function _scheduleSharedIoSync(delayMs = 50) {
+    if (_ioRegistry.size === 0) return;
+    if (_sharedIoTimer) clearTimeout(_sharedIoTimer);
+    _sharedIoTimer = setTimeout(() => {
+        _sharedIoTimer = null;
+        if (!isVueNodesMode()) return;
+        _recoverAllTrackedDomWidgets();
+    }, delayMs);
+}
+
+function _ensureSharedIoObserver() {
+    if (_sharedIoObserver || typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+    const target = document.body || document.documentElement;
+    if (!target) return;
+    _sharedIoObserver = new MutationObserver((mutations) => {
+        if (_ioRegistry.size === 0 || !isVueNodesMode()) return;
+        for (const m of mutations) {
+            if (!m.addedNodes || m.addedNodes.length === 0) continue;
+            for (const added of m.addedNodes) {
+                if (added && added.nodeType === 1) {
+                    _scheduleSharedIoSync(50);
+                    return;
+                }
+            }
+        }
+    });
+    _sharedIoObserver.observe(target, { childList: true, subtree: true });
+}
+
+function installCollapsibleIoSlots(
+    node,
+    {
+        buttonEl,
+        getRoot,
+        getCollapsed,
+        setCollapsed,
+        defaultW = DEFAULT_WIDTH,
+        slotPattern = IO_SLOT_PATTERN,
+        onAfterChange = null,
+        onBeforeSerialize = null,
+    }
+) {
+    const readAuthoritativeCollapsed = () => {
+        if (typeof node?.__jvxSlotsCollapsed === "boolean") {
+            return node.__jvxSlotsCollapsed;
+        }
+        const fromProp = Boolean(getCollapsed?.());
+        if (node) {
+            node.__jvxSlotsCollapsed = fromProp;
+        }
+        return fromProp;
+    };
+
+    const writeAuthoritativeCollapsed = (val) => {
+        const next = Boolean(val);
+        if (node) {
+            node.__jvxSlotsCollapsed = next;
+        }
+        if (typeof setCollapsed === "function") {
+            setCollapsed(next);
+        }
+        return next;
+    };
+
+    let followupRafId = null;
+    let followupTimerId = null;
+    let followupLateTimerId = null;
+    const cancelFollowups = () => {
+        if (followupRafId !== null) {
+            cancelAnimationFrame(followupRafId);
+            followupRafId = null;
+        }
+        if (followupTimerId !== null) {
+            clearTimeout(followupTimerId);
+            followupTimerId = null;
+        }
+        if (followupLateTimerId !== null) {
+            clearTimeout(followupLateTimerId);
+            followupLateTimerId = null;
+        }
+    };
+
+    const getOrigSlotLabel = (slot) => {
+        if (!slot) return "";
+        if (typeof slot.__jvxOrigLabel === "string" && slot.__jvxOrigLabel.trim() !== "") {
+            return slot.__jvxOrigLabel;
+        }
+        const candidate =
+            typeof slot.label === "string" && slot.label.trim() !== ""
+                ? slot.label
+                : String(slot.name || "");
+        slot.__jvxOrigLabel = candidate;
+        return candidate;
+    };
+
+    const ensureDomVisible = () => {
+        if (!isLiveGraphNode(node)) return;
+        const rootEl = typeof getRoot === "function" ? getRoot() : null;
+        if (rootEl && rootEl.style) {
+            if (rootEl.style.display === "none") rootEl.style.display = "flex";
+            if (rootEl.style.visibility === "hidden") rootEl.style.visibility = "visible";
+            if (rootEl.style.opacity === "0") rootEl.style.opacity = "1";
+        }
+    };
+
+    const syncCanvasPositions = () => {
+        if (!node) return;
+        const nodeW = isSizePair(node.size) && node.size[0] > 0 ? node.size[0] : defaultW;
+        const titleH =
+            typeof LiteGraph !== "undefined" && LiteGraph.NODE_TITLE_HEIGHT
+                ? LiteGraph.NODE_TITLE_HEIGHT
+                : 30;
+        const cy = -Math.round(titleH * 0.5);
+
+        if (Array.isArray(node.inputs)) {
+            for (const inp of node.inputs) {
+                if (!inp) continue;
+                getOrigSlotLabel(inp);
+                if (!isSizePair(inp.pos)) {
+                    inp.pos = [0, cy];
+                } else {
+                    inp.pos[0] = 0;
+                    inp.pos[1] = cy;
+                }
+                inp.label = " ";
+            }
+        }
+        if (Array.isArray(node.outputs)) {
+            for (const out of node.outputs) {
+                if (!out) continue;
+                getOrigSlotLabel(out);
+                if (!isSizePair(out.pos)) {
+                    out.pos = [nodeW, cy];
+                } else {
+                    out.pos[0] = nodeW;
+                    out.pos[1] = cy;
+                }
+                out.label = " ";
+            }
+        }
+        node.widgets_start_y = 6;
+    };
+
+    const clearCanvasSlotPositionsOnly = () => {
+        if (!node) return;
+        if (Array.isArray(node.inputs)) {
+            for (const inp of node.inputs) {
+                if (!inp) continue;
+                const orig = getOrigSlotLabel(inp);
+                if (inp.pos !== undefined) delete inp.pos;
+                if (inp.label !== orig) inp.label = orig;
+            }
+        }
+        if (Array.isArray(node.outputs)) {
+            for (const out of node.outputs) {
+                if (!out) continue;
+                const orig = getOrigSlotLabel(out);
+                if (out.pos !== undefined) delete out.pos;
+                if (out.label !== orig) out.label = orig;
+            }
+        }
+    };
+
+    const clearCanvasOverrides = () => {
+        if (!node) return;
+        clearCanvasSlotPositionsOnly();
+        if (node.widgets_start_y !== undefined) {
+            node.widgets_start_y = undefined;
+        }
+    };
+
+    const applyCanvasMode = (collapsed) => {
+        if (!isLiveGraphNode(node)) return;
+        if (isVueNodesMode()) {
+            clearCanvasSlotPositionsOnly();
+            node.widgets_start_y = undefined;
+            return;
+        }
+        if (collapsed) {
+            syncCanvasPositions();
+        } else {
+            clearCanvasOverrides();
+        }
+    };
+
+    const countConnections = () => {
+        let inCount = 0;
+        let outCount = 0;
+        if (Array.isArray(node?.inputs)) {
+            for (const inp of node.inputs) {
+                if (inp && inp.link != null) inCount++;
+            }
+        }
+        if (Array.isArray(node?.outputs)) {
+            for (const out of node.outputs) {
+                if (out && Array.isArray(out.links) && out.links.length > 0) outCount++;
+            }
+        }
+        return { inCount, outCount };
+    };
+
+    const updateButtonLabel = () => {
+        if (!buttonEl) return;
+        const collapsed = readAuthoritativeCollapsed();
+        const { inCount, outCount } = countConnections();
+        const arrow = collapsed ? "▸" : "▾";
+        const badge = inCount > 0 || outCount > 0 ? ` (${inCount}→${outCount})` : "";
+        buttonEl.textContent = `${arrow} I/O${badge}`;
+        buttonEl.style.background = collapsed ? "#1a2636" : "#243247";
+        buttonEl.style.borderColor = collapsed ? "#5ba4ff" : "#38465e";
+    };
+
+    const registryEntry = {
+        getRoot,
+        getCollapsed: readAuthoritativeCollapsed,
+        readAuthoritativeCollapsed,
+        updateButtonLabel,
+        slotPattern,
+        clearCanvasSlotPositionsOnly,
+        ensureDomVisible,
+    };
+
+    const registerIfLive = () => {
+        if (isLiveGraphNode(node)) {
+            _ioRegistry.set(node, registryEntry);
+            return true;
+        }
+        return false;
+    };
+
+    const renderCurrentState = (scheduleFollowup = true) => {
+        cancelFollowups();
+        updateButtonLabel();
+
+        if (!registerIfLive()) {
+            if (scheduleFollowup) {
+                followupRafId = requestAnimationFrame(() => {
+                    followupRafId = null;
+                    if (!registerIfLive()) return;
+                    renderCurrentState(false);
+                });
+            }
+            return;
+        }
+
+        const collapsed = readAuthoritativeCollapsed();
+        ensureDomVisible();
+        applyCanvasMode(collapsed);
+        _applyDomCollapse(node, getRoot(), collapsed, slotPattern);
+        node.setDirtyCanvas?.(true, true);
+        app.graph?.setDirtyCanvas?.(true, true);
+
+        if (scheduleFollowup) {
+            followupRafId = requestAnimationFrame(() => {
+                followupRafId = null;
+                if (!isLiveGraphNode(node)) return;
+                const cur = readAuthoritativeCollapsed();
+                ensureDomVisible();
+                if (isVueNodesMode()) {
+                    clearCanvasSlotPositionsOnly();
+                    node.widgets_start_y = undefined;
+                    _applyDomCollapse(node, getRoot(), cur, slotPattern);
+                } else if (cur) {
+                    syncCanvasPositions();
+                }
+                updateButtonLabel();
+                app.graph?.setDirtyCanvas?.(true, true);
+            });
+            const runLateSync = () => {
+                if (!isLiveGraphNode(node)) return;
+                const cur = readAuthoritativeCollapsed();
+                ensureDomVisible();
+                if (isVueNodesMode()) {
+                    clearCanvasSlotPositionsOnly();
+                    node.widgets_start_y = undefined;
+                    _applyDomCollapse(node, getRoot(), cur, slotPattern);
+                } else if (cur) {
+                    syncCanvasPositions();
+                }
+                updateButtonLabel();
+                app.graph?.setDirtyCanvas?.(true, true);
+            };
+            followupTimerId = setTimeout(() => {
+                followupTimerId = null;
+                runLateSync();
+            }, 60);
+            followupLateTimerId = setTimeout(() => {
+                followupLateTimerId = null;
+                runLateSync();
+            }, 180);
+        }
+    };
+
+    const applyCollapse = (scheduleFollowup = true) => {
+        const fromCaller = Boolean(getCollapsed?.());
+        writeAuthoritativeCollapsed(fromCaller);
+        renderCurrentState(scheduleFollowup);
+    };
+
+    if (buttonEl) {
+        buttonEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+        buttonEl.addEventListener("mousedown", (e) => e.stopPropagation());
+        buttonEl.addEventListener("click", (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            const next = !readAuthoritativeCollapsed();
+            writeAuthoritativeCollapsed(next);
+            renderCurrentState(true);
+            if (typeof onAfterChange === "function") {
+                onAfterChange(next);
+            }
+        });
+    }
+
+    registerIfLive();
+    _ensureSharedIoObserver();
+    _ensureCopyGuard();
+
+    const prevOnAdded = node.onAdded;
+    node.onAdded = function () {
+        const res = prevOnAdded ? prevOnAdded.apply(this, arguments) : undefined;
+        registerIfLive();
+        renderCurrentState(true);
+        return res;
+    };
+
+    const prevOnSerialize = node.onSerialize;
+    node.onSerialize = function (o) {
+        const wasCollapsed = readAuthoritativeCollapsed();
+        if (typeof onBeforeSerialize === "function") {
+            try { onBeforeSerialize(wasCollapsed, o); } catch { /* ignore */ }
+        }
+        const canvasCollapsed = wasCollapsed && !isVueNodesMode();
+        if (canvasCollapsed) {
+            clearCanvasOverrides();
+        }
+        const res = prevOnSerialize ? prevOnSerialize.apply(this, arguments) : undefined;
+        if (o && typeof o === "object") {
+            if (!o.properties || typeof o.properties !== "object") {
+                o.properties = {};
+            }
+            o.properties.cuih3b_slots_collapsed = wasCollapsed;
+            if (node.properties?.cuih3bSavedState && typeof node.properties.cuih3bSavedState === "object") {
+                o.properties.cuih3bSavedState = {
+                    ...node.properties.cuih3bSavedState,
+                    slotsCollapsed: wasCollapsed,
+                };
+            }
+            if (node.properties?.timelineUI && typeof node.properties.timelineUI === "object") {
+                o.properties.timelineUI = {
+                    ...node.properties.timelineUI,
+                    slotsCollapsed: wasCollapsed,
+                };
+            }
+            for (const metaKey of ["aux_id", "cnr_id", "ver"]) {
+                if (o.properties[metaKey] === null) delete o.properties[metaKey];
+            }
+            if (Array.isArray(o.inputs)) {
+                for (let i = 0; i < o.inputs.length; i++) {
+                    const si = o.inputs[i];
+                    if (!si) continue;
+                    if (si.pos !== undefined) delete si.pos;
+                    if (si.label === " " && node.inputs?.[i]) {
+                        si.label = getOrigSlotLabel(node.inputs[i]);
+                    }
+                }
+            }
+            if (Array.isArray(o.outputs)) {
+                for (let i = 0; i < o.outputs.length; i++) {
+                    const so = o.outputs[i];
+                    if (!so) continue;
+                    if (so.pos !== undefined) delete so.pos;
+                    if (so.label === " " && node.outputs?.[i]) {
+                        so.label = getOrigSlotLabel(node.outputs[i]);
+                    }
+                }
+            }
+        }
+        if (canvasCollapsed) {
+            syncCanvasPositions();
+        }
+        return res;
+    };
+
+    const prevOnDrawBackground = node.onDrawBackground;
+    node.onDrawBackground = function () {
+        if (!isVueNodesMode() && isLiveGraphNode(this)) {
+            if (readAuthoritativeCollapsed()) {
+                syncCanvasPositions();
+            } else if (this.widgets_start_y !== undefined) {
+                clearCanvasOverrides();
+            }
+        }
+        return prevOnDrawBackground ? prevOnDrawBackground.apply(this, arguments) : undefined;
+    };
+
+    const prevGetConnectionPos = node.getConnectionPos;
+    node.getConnectionPos = function (isInput, slotNumber, out) {
+        if (!isVueNodesMode() && isLiveGraphNode(this) && readAuthoritativeCollapsed()) {
+            syncCanvasPositions();
+        }
+        return prevGetConnectionPos ? prevGetConnectionPos.apply(this, arguments) : out;
+    };
+
+    return {
+        applyCollapse,
+        updateButtonLabel,
+        refreshCanvasIfCollapsed: () => {
+            if (!isLiveGraphNode(node)) return;
+            ensureDomVisible();
+            if (!isVueNodesMode() && readAuthoritativeCollapsed()) {
+                syncCanvasPositions();
+            }
+        },
+        cleanup: () => {
+            cancelFollowups();
+            _ioRegistry.delete(node);
+        },
+    };
+}
+
+let _cuih3bVueDomStyleInjected = false;
+
+function ensureVueDomFixStyles() {
+    if (_cuih3bVueDomStyleInjected || typeof document === "undefined") return;
+    if (document.getElementById("cuih3b-vue-dom-fix-styles")) {
+        _cuih3bVueDomStyleInjected = true;
+        return;
+    }
+    const style = document.createElement("style");
+    style.id = "cuih3b-vue-dom-fix-styles";
+    style.textContent = `
+        /* ComfyUI Frontend 1.61+ (Nodes 2.0): allow DOM widget to flex-fill node height cleanly */
+        :has(> .lg-node-widgets > .lg-node-widget [data-cuih3b-dom-root="1"]) {
+            min-height: 0px !important;
+        }
+        .lg-node-widgets:has([data-cuih3b-dom-root="1"]) {
+            flex: 1 1 0% !important;
+            min-height: 0px !important;
+            display: flex !important;
+            flex-direction: column !important;
+            justify-content: flex-start !important;
+            gap: 0px !important;
+        }
+        .lg-node-widgets:has([data-cuih3b-dom-root="1"]) > :not(:has([data-cuih3b-dom-root="1"])) {
+            display: none !important;
+            height: 0px !important;
+            min-height: 0px !important;
+            max-height: 0px !important;
+            margin: 0px !important;
+            padding: 0px !important;
+            overflow: hidden !important;
+        }
+        .lg-node-widget:has([data-cuih3b-dom-root="1"]) {
+            flex: 1 1 0% !important;
+            height: auto !important;
+            min-height: 0px !important;
+            align-items: stretch !important;
+            grid-template-rows: minmax(0px, 1fr) !important;
+            overflow: hidden !important;
+        }
+        .lg-node-widget:has([data-cuih3b-dom-root="1"]) > :has([data-cuih3b-dom-root="1"]) {
+            align-self: stretch !important;
+            height: 100% !important;
+            min-height: 0px !important;
+            grid-template-rows: minmax(0px, 1fr) !important;
+        }
+        .lg-node-widget:has([data-cuih3b-dom-root="1"]) > :has([data-cuih3b-dom-root="1"]) > :has([data-cuih3b-dom-root="1"]) {
+            height: 100% !important;
+            min-height: 0px !important;
+            width: 100% !important;
+            min-width: 0px !important;
+            align-self: stretch !important;
+        }
+        .lg-node-widget [data-cuih3b-dom-root="1"] {
+            height: 100% !important;
+            max-height: 100% !important;
+            min-height: 0px !important;
+            width: 100% !important;
+            box-sizing: border-box !important;
+        }
+    `;
+    document.head.appendChild(style);
+    _cuih3bVueDomStyleInjected = true;
+}
+
 function createTimelineController(node) {
+    ensureVueDomFixStyles();
     const state = ensureNodeState(node);
 
     const audioPeaks = {
@@ -1223,10 +2017,13 @@ function createTimelineController(node) {
 
     const root = document.createElement("div");
     root.className = "cuih3b-allinone-root";
+    root.dataset.cuih3bDomRoot = "1";
     root.style.cssText = `
         box-sizing: border-box;
         width: 100%;
+        height: 100%;
         min-width: 0;
+        min-height: 0;
         display: flex;
         flex-direction: row;
         align-items: stretch;
@@ -1239,15 +2036,20 @@ function createTimelineController(node) {
         font-family: system-ui, -apple-system, sans-serif;
         font-size: 11px;
         user-select: none;
+        overflow: hidden;
     `;
 
     const leftColumn = document.createElement("div");
     leftColumn.style.cssText = `
         flex: 1 1 auto;
         min-width: 0;
+        min-height: 0;
+        height: 100%;
         display: flex;
         flex-direction: column;
         gap: 4px;
+        overflow-y: auto;
+        overflow-x: hidden;
     `;
 
     const topBar = document.createElement("div");
@@ -1366,6 +2168,11 @@ function createTimelineController(node) {
             iconSvg: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h11"></path><path d="M12 8l4 4-4 4"></path><rect x="18" y="6" width="4" height="12" rx="1"></rect></svg>`,
         },
         {
+            id: "a_extend",
+            title: "Video A Extend (Video A -> Extend)",
+            iconSvg: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="4" height="12" rx="1"></rect><path d="M9 12h11"></path><path d="M16 8l4 4-4 4"></path></svg>`,
+        },
+        {
             id: "a_loop",
             title: "Video A Loop",
             iconSvg: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>`,
@@ -1389,8 +2196,14 @@ function createTimelineController(node) {
             item.radioCircle.style.borderColor = dotColor;
             item.radioInner.style.background = isSelected ? "#4cc9f0" : "transparent";
         }
-        slotA.setLocked(state.bridgeMode === "head_b");
-        slotB.setLocked(state.bridgeMode === "a_loop" || state.bridgeMode === "a_retake");
+        slotA.setLocked(state.bridgeMode === "head_b", "LOCKED (Head-B Mode)");
+        const lockBReason = state.bridgeMode === "a_extend"
+            ? "LOCKED (A-Extend Mode)"
+            : (state.bridgeMode === "a_retake" ? "LOCKED (A-Retake Mode)" : "LOCKED (A-Loop Mode)");
+        slotB.setLocked(
+            state.bridgeMode === "a_extend" || state.bridgeMode === "a_loop" || state.bridgeMode === "a_retake",
+            lockBReason
+        );
     };
 
     for (const m of modeDefs) {
@@ -1447,17 +2260,38 @@ function createTimelineController(node) {
         modeBtnEls.push({ id: m.id, btn, radioCircle, radioInner });
     }
 
+    const toggleSlotsBtn = document.createElement("button");
+    toggleSlotsBtn.type = "button";
+    toggleSlotsBtn.textContent = "▾ I/O";
+    toggleSlotsBtn.title = "Collapse / expand I/O slots";
+    toggleSlotsBtn.style.cssText = `
+        height: 20px;
+        padding: 0 7px;
+        background: #243247;
+        color: #93c5fd;
+        border: 1px solid #38465e;
+        border-radius: 3px;
+        font-size: 9.5px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+    `;
+
+    const topBarLeft = document.createElement("div");
+    topBarLeft.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;";
+    topBarLeft.append(toggleSlotsBtn, infoLabel);
+
     statusProgressBox.append(statusStageText, progressTrack, progressPctLabel);
-    topBar.append(infoLabel, modeSelectorBar, statusProgressBox);
+    topBar.append(topBarLeft, modeSelectorBar, statusProgressBox);
 
     const tracksRow = document.createElement("div");
     tracksRow.style.cssText = `
         display: flex;
         align-items: stretch;
         gap: 6px;
-        height: ${state.previewH}px;
+        flex: 1 1 ${state.previewH}px;
         min-height: ${MIN_PREVIEW_H}px;
-        flex-shrink: 0;
     `;
 
     function buildVideoSlot(slotKey, titleText, accentColor) {
@@ -1644,8 +2478,32 @@ function createTimelineController(node) {
         zoomInBtn.title = "Zoom in frame bar (more frames)";
         zoomInBtn.style.cssText = "border:none;background:transparent;color:#cbd5e1;cursor:pointer;padding:0 2px;font-weight:700;font-size:10px;line-height:1;";
 
+        const stripControlsRight = document.createElement("div");
+        stripControlsRight.style.cssText = "display:inline-flex;align-items:center;gap:4px;flex-shrink:0;";
+
+        const filmstripToggleBtn = document.createElement("button");
+        filmstripToggleBtn.type = "button";
+        filmstripToggleBtn.title = "Toggle filmstrip thumbnails ON/OFF (turning OFF reduces CPU/GPU load)";
+        filmstripToggleBtn.style.cssText = `
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 0 6px;
+            height: 15px;
+            border-radius: 999px;
+            border: 1px solid rgba(91, 164, 255, 0.55);
+            background: rgba(91, 164, 255, 0.16);
+            color: #9bd8ff;
+            font-size: 8.5px;
+            font-weight: 700;
+            cursor: pointer;
+            line-height: 1;
+            flex-shrink: 0;
+        `;
+
         zoomBadgeWrap.append(zoomOutBtn, zoomLabel, zoomInBtn);
-        trimStripHeader.append(trimBadge, zoomBadgeWrap);
+        stripControlsRight.append(filmstripToggleBtn, zoomBadgeWrap);
+        trimStripHeader.append(trimBadge, stripControlsRight);
 
         const trimArea = document.createElement("div");
         trimArea.style.cssText = `
@@ -1915,6 +2773,9 @@ function createTimelineController(node) {
 
         function attachMediaSource(sourceUrl, displayName, restoreTrimRatio = null) {
             if (!sourceUrl) return;
+            cancelFilmstripCapture();
+            frameCache.clear();
+            lastFilmstripSig = "";
             videoEl.src = sourceUrl;
             emptyPlaceholder.style.display = "none";
             if (displayName) {
@@ -1936,6 +2797,7 @@ function createTimelineController(node) {
                 syncVolumeUI();
                 syncPlayheadUI();
                 updateUI();
+                scheduleFilmstripRender(true);
             };
 
             extractWaveformFromUrl(sourceUrl);
@@ -2191,7 +3053,59 @@ function createTimelineController(node) {
 
         let stripZoom = 1.0;
         const frameCache = new Map();
+        const MAX_FRAME_CACHE = 48;
         let filmstripTimer = null;
+        let lastFilmstripSig = "";
+        let isSlotLocked = false;
+
+        // Dedicated offscreen video decoder so main preview videoEl is NEVER seeked/stuttered
+        const thumbVideoEl = document.createElement("video");
+        thumbVideoEl.muted = true;
+        thumbVideoEl.playsInline = true;
+        thumbVideoEl.preload = "metadata";
+
+        let captureJobId = 0;
+        let captureStepTimer = null;
+
+        function cancelFilmstripCapture() {
+            captureJobId += 1;
+            if (captureStepTimer) {
+                clearTimeout(captureStepTimer);
+                captureStepTimer = null;
+            }
+        }
+
+        function releaseThumbDecoder() {
+            cancelFilmstripCapture();
+            if (thumbVideoEl.src) {
+                thumbVideoEl.removeAttribute("src");
+                try { thumbVideoEl.load(); } catch { /* ignore */ }
+            }
+        }
+
+        function updateFilmstripToggleUI() {
+            const on = state.filmstripEnabled !== false;
+            filmstripToggleBtn.textContent = on ? "🎞 ON" : "🎞 OFF";
+            filmstripToggleBtn.style.borderColor = on ? "rgba(91, 164, 255, 0.55)" : "rgba(148, 163, 184, 0.25)";
+            filmstripToggleBtn.style.background = on ? "rgba(91, 164, 255, 0.16)" : "rgba(18, 24, 34, 0.7)";
+            filmstripToggleBtn.style.color = on ? "#9bd8ff" : "#7b8ba6";
+            zoomBadgeWrap.style.display = on ? "inline-flex" : "none";
+        }
+
+        filmstripToggleBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.filmstripEnabled = !(state.filmstripEnabled !== false);
+            try {
+                window.localStorage?.setItem("cuih3b_filmstrip_enabled_v1", state.filmstripEnabled ? "1" : "0");
+            } catch { /* ignore */ }
+            if (typeof syncFilmstripAllSlots === "function") {
+                syncFilmstripAllSlots();
+            } else {
+                updateFilmstripToggleUI();
+                scheduleFilmstripRender(true);
+            }
+            syncWidgetValue(node, state);
+        });
 
         function updateZoomUI() {
             zoomLabel.textContent = `${stripZoom.toFixed(1)}x`;
@@ -2201,124 +3115,205 @@ function createTimelineController(node) {
             e.stopPropagation();
             stripZoom = clamp(Number((stripZoom - 0.5).toFixed(1)), 1.0, 4.0);
             updateZoomUI();
-            scheduleFilmstripRender();
+            scheduleFilmstripRender(true);
         });
 
         zoomInBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             stripZoom = clamp(Number((stripZoom + 0.5).toFixed(1)), 1.0, 4.0);
             updateZoomUI();
-            scheduleFilmstripRender();
+            scheduleFilmstripRender(true);
         });
 
-        function scheduleFilmstripRender() {
+        function scheduleFilmstripRender(force = false) {
             if (filmstripTimer) clearTimeout(filmstripTimer);
             filmstripTimer = setTimeout(() => {
                 filmstripTimer = null;
-                renderFilmstrip();
-            }, 90);
+                renderFilmstrip(force);
+            }, force ? 40 : 180);
         }
 
-        function renderFilmstrip() {
+        function drawCleanTimelineTicks(ctx, w, h, tickCount) {
+            ctx.fillStyle = "#0b0e14";
+            ctx.fillRect(0, 0, w, h);
+            ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+            ctx.lineWidth = 1;
+            const step = w / Math.max(4, tickCount);
+            for (let i = 0; i <= tickCount; i++) {
+                const x = Math.round(i * step) + 0.5;
+                const major = (i % 4 === 0);
+                ctx.beginPath();
+                ctx.moveTo(x, major ? 4 : Math.floor(h * 0.45));
+                ctx.lineTo(x, h - 4);
+                ctx.stroke();
+            }
+        }
+
+        function renderFilmstrip(force = false) {
+            if (activeDrag && !force) return;
             const rect = trimArea.getBoundingClientRect();
             const w = Math.max(80, Math.floor(rect.width || 220));
-            const h = Math.max(36, Math.floor(rect.height || 90));
-            const dpr = Math.min(2, window.devicePixelRatio || 1);
-            filmstripCanvas.width = w * dpr;
-            filmstripCanvas.height = h * dpr;
+            const h = Math.max(28, Math.floor(rect.height || 34));
+            const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+            const enabled = state.filmstripEnabled !== false;
+            const srcKey = videoEl.src || "";
+            const durKey = (Number.isFinite(videoEl.duration) && videoEl.duration > 0) ? videoEl.duration.toFixed(2) : "0";
+            const sig = `${enabled ? 1 : 0}|${srcKey}|${durKey}|${w}x${h}|${stripZoom.toFixed(1)}`;
+
+            if (!force && sig === lastFilmstripSig) return;
+            lastFilmstripSig = sig;
+
+            const targetW = Math.round(w * dpr);
+            const targetH = Math.round(h * dpr);
+            if (filmstripCanvas.width !== targetW || filmstripCanvas.height !== targetH) {
+                filmstripCanvas.width = targetW;
+                filmstripCanvas.height = targetH;
+            }
             const ctx = filmstripCanvas.getContext("2d");
             if (!ctx) return;
             ctx.save();
             ctx.scale(dpr, dpr);
             ctx.clearRect(0, 0, w, h);
 
-            const dur = getDuration();
-            const trimArr = slotKey === "a" ? state.aTrim : state.bTrim;
-            const spanRatio = clamp(trimArr[1] - trimArr[0], 0.05, 1.0);
-            // Zooming in shows more frame tiles across the slot
-            const baseTiles = clamp(Math.round((w / 46) * stripZoom), 4, 36);
-            const tileW = w / baseTiles;
-
-            if (!videoEl.src || !Number.isFinite(videoEl.duration) || videoEl.duration <= 0) {
-                // Subtle placeholder ticks when no video is loaded yet
-                ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
-                ctx.lineWidth = 1;
-                for (let i = 0; i < baseTiles; i++) {
-                    const tx = i * tileW;
-                    ctx.strokeRect(tx + 1, 2, Math.max(1, tileW - 2), h - 4);
-                }
+            if (!enabled) {
+                releaseThumbDecoder();
+                drawCleanTimelineTicks(ctx, w, h, Math.max(8, Math.round(w / 24)));
                 ctx.restore();
                 return;
             }
 
-            // Draw cached thumbnails immediately and capture missing timestamps asynchronously
-            const missingTimes = [];
+            // Full-video fixed timeline tiles so dragging trim handles never invalidates cache
+            const baseTiles = clamp(Math.round((w / 52) * stripZoom), 4, 24);
+            const tileW = w / baseTiles;
+
+            if (!srcKey || !Number.isFinite(videoEl.duration) || videoEl.duration <= 0 || isSlotLocked) {
+                cancelFilmstripCapture();
+                drawCleanTimelineTicks(ctx, w, h, baseTiles);
+                ctx.restore();
+                return;
+            }
+
+            const missingItems = [];
             for (let i = 0; i < baseTiles; i++) {
-                const fracInTrim = baseTiles > 1 ? i / (baseTiles - 1) : 0;
-                const videoFrac = clamp(trimArr[0] + fracInTrim * spanRatio, 0, 1);
-                const tSec = Number((videoFrac * videoEl.duration).toFixed(2));
-                const cacheKey = `${videoEl.src}__${tSec}`;
+                const videoFrac = baseTiles > 1 ? i / (baseTiles - 1) : 0;
+                const tSec = Number((videoFrac * Math.max(0.01, videoEl.duration - 0.02)).toFixed(2));
+                const cacheKey = `${srcKey}__${tSec}`;
                 const tx = i * tileW;
 
                 if (frameCache.has(cacheKey)) {
                     const cachedCanvas = frameCache.get(cacheKey);
                     ctx.drawImage(cachedCanvas, tx, 0, tileW, h);
                 } else {
-                    ctx.fillStyle = "rgba(18, 24, 34, 0.7)";
+                    ctx.fillStyle = "rgba(18, 24, 34, 0.78)";
                     ctx.fillRect(tx, 0, tileW, h);
-                    ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+                    ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
                     ctx.strokeRect(tx + 0.5, 0.5, Math.max(1, tileW - 1), h - 1);
-                    missingTimes.push({ tSec, cacheKey });
+                    missingItems.push({ tSec, cacheKey, tx, tileW, h, dpr });
                 }
             }
             ctx.restore();
 
-            if (missingTimes.length > 0 && videoEl.paused) {
-                captureNextThumb(missingTimes.slice(0, 6));
+            if (missingItems.length > 0) {
+                startBackgroundThumbCapture(srcKey, missingItems);
             }
         }
 
-        let capturingThumb = false;
-        function captureNextThumb(queue) {
-            if (capturingThumb || !queue.length || !videoEl.src) return;
-            capturingThumb = true;
-            const prevTime = videoEl.currentTime;
-            let idx = 0;
+        function startBackgroundThumbCapture(sourceUrl, queue) {
+            cancelFilmstripCapture();
+            if (!queue.length || !sourceUrl || state.filmstripEnabled === false || isSlotLocked) return;
 
-            const stepCapture = () => {
-                if (idx >= queue.length) {
-                    try { videoEl.currentTime = prevTime; } catch { /* ignore */ }
-                    capturingThumb = false;
-                    renderFilmstrip();
-                    return;
-                }
-                const item = queue[idx++];
-                const onSeeked = () => {
-                    videoEl.removeEventListener("seeked", onSeeked);
-                    try {
-                        const off = document.createElement("canvas");
-                        off.width = 64;
-                        off.height = 48;
-                        const octx = off.getContext("2d");
-                        if (octx) {
-                            octx.drawImage(videoEl, 0, 0, off.width, off.height);
-                            frameCache.set(item.cacheKey, off);
-                        }
-                    } catch {
-                        // ignore
+            const myJob = captureJobId;
+
+            const runQueue = () => {
+                if (myJob !== captureJobId || state.filmstripEnabled === false || isSlotLocked) return;
+                let idx = 0;
+
+                const stepCapture = () => {
+                    if (myJob !== captureJobId || state.filmstripEnabled === false || isSlotLocked || idx >= queue.length) {
+                        return;
                     }
-                    stepCapture();
+                    const item = queue[idx++];
+                    if (frameCache.has(item.cacheKey)) {
+                        captureStepTimer = setTimeout(stepCapture, 4);
+                        return;
+                    }
+
+                    let finished = false;
+                    let seekTimeout = null;
+
+                    const doneOne = () => {
+                        if (finished) return;
+                        finished = true;
+                        thumbVideoEl.removeEventListener("seeked", onSeeked);
+                        if (seekTimeout) clearTimeout(seekTimeout);
+                        if (myJob !== captureJobId || state.filmstripEnabled === false) return;
+                        // Yield to main thread between frames to keep UI smooth
+                        captureStepTimer = setTimeout(stepCapture, 24);
+                    };
+
+                    const onSeeked = () => {
+                        if (myJob === captureJobId && state.filmstripEnabled !== false) {
+                            try {
+                                const off = document.createElement("canvas");
+                                off.width = 64;
+                                off.height = 36;
+                                const octx = off.getContext("2d");
+                                if (octx) {
+                                    octx.drawImage(thumbVideoEl, 0, 0, off.width, off.height);
+                                    if (frameCache.size >= MAX_FRAME_CACHE) {
+                                        const firstKey = frameCache.keys().next().value;
+                                        if (firstKey !== undefined) frameCache.delete(firstKey);
+                                    }
+                                    frameCache.set(item.cacheKey, off);
+                                    // Paint single tile immediately without full canvas reallocation
+                                    const mainCtx = filmstripCanvas.getContext("2d");
+                                    if (mainCtx) {
+                                        mainCtx.save();
+                                        mainCtx.scale(item.dpr, item.dpr);
+                                        mainCtx.drawImage(off, item.tx, 0, item.tileW, item.h);
+                                        mainCtx.restore();
+                                    }
+                                }
+                            } catch {
+                                // ignore
+                            }
+                        }
+                        doneOne();
+                    };
+
+                    thumbVideoEl.addEventListener("seeked", onSeeked, { once: true });
+                    seekTimeout = setTimeout(doneOne, 800);
+                    try {
+                        const maxT = Number.isFinite(thumbVideoEl.duration) && thumbVideoEl.duration > 0
+                            ? Math.max(0, thumbVideoEl.duration - 0.02)
+                            : item.tSec;
+                        thumbVideoEl.currentTime = clamp(item.tSec, 0, maxT);
+                    } catch {
+                        doneOne();
+                    }
                 };
-                videoEl.addEventListener("seeked", onSeeked, { once: true });
-                try {
-                    videoEl.currentTime = clamp(item.tSec, 0, Math.max(0, videoEl.duration - 0.01));
-                } catch {
-                    videoEl.removeEventListener("seeked", onSeeked);
-                    stepCapture();
-                }
+
+                captureStepTimer = setTimeout(stepCapture, 20);
             };
 
-            stepCapture();
+            if (thumbVideoEl.src !== sourceUrl) {
+                const onMeta = () => {
+                    thumbVideoEl.removeEventListener("loadedmetadata", onMeta);
+                    if (myJob !== captureJobId) return;
+                    runQueue();
+                };
+                thumbVideoEl.addEventListener("loadedmetadata", onMeta, { once: true });
+                thumbVideoEl.src = sourceUrl;
+            } else if (thumbVideoEl.readyState >= 1) {
+                runQueue();
+            } else {
+                const onMeta = () => {
+                    thumbVideoEl.removeEventListener("loadedmetadata", onMeta);
+                    if (myJob !== captureJobId) return;
+                    runQueue();
+                };
+                thumbVideoEl.addEventListener("loadedmetadata", onMeta, { once: true });
+            }
         }
 
         function renderSlotTrim() {
@@ -2342,8 +3337,9 @@ function createTimelineController(node) {
             if (!activeDrag) {
                 syncPlayheadUI();
             }
-            scheduleFilmstripRender();
         }
+
+        updateFilmstripToggleUI();
 
         syncVolumeUI();
         players[slotKey] = {
@@ -2374,7 +3370,12 @@ function createTimelineController(node) {
         lockOverlay.textContent = slotKey === "a" ? "LOCKED (Head-B Mode)" : "LOCKED (A-Loop Mode)";
         slot.appendChild(lockOverlay);
 
-        const setLocked = (locked) => {
+        const setLocked = (locked, reasonText = null) => {
+            const changed = isSlotLocked !== Boolean(locked);
+            isSlotLocked = Boolean(locked);
+            if (reasonText) {
+                lockOverlay.textContent = reasonText;
+            }
             lockOverlay.style.display = locked ? "flex" : "none";
             slot.style.opacity = locked ? "0.42" : "1";
             slot.style.filter = locked ? "grayscale(100%)" : "none";
@@ -2384,12 +3385,26 @@ function createTimelineController(node) {
             muteBtn.disabled = locked;
             volumeBar.disabled = locked;
             if (locked) {
+                cancelFilmstripCapture();
                 videoEl.pause();
                 syncPlayheadUI();
+            } else if (changed && state.filmstripEnabled !== false) {
+                scheduleFilmstripRender(false);
             }
         };
 
-        return { el: slot, renderSlotTrim, setLocked };
+        return {
+            el: slot,
+            renderSlotTrim,
+            setLocked,
+            syncFilmstripUI: () => {
+                updateFilmstripToggleUI();
+                scheduleFilmstripRender(true);
+            },
+            scheduleFilmstripResize: () => {
+                scheduleFilmstripRender(false);
+            },
+        };
     }
 
     const bridgeSlot = document.createElement("div");
@@ -2496,8 +3511,13 @@ function createTimelineController(node) {
 
     bridgeSlot.append(bridgeTitle, bridgeDurationDisplay, bridgeInlineInput, bridgeSlider);
 
+    let syncFilmstripAllSlots = null;
     const slotA = buildVideoSlot("a", "VIDEO A", "#4cc9f0");
     const slotB = buildVideoSlot("b", "VIDEO B", "#f72585");
+    syncFilmstripAllSlots = () => {
+        slotA.syncFilmstripUI();
+        slotB.syncFilmstripUI();
+    };
     tracksRow.append(slotA.el, bridgeSlot, slotB.el);
 
     const heightsStorageKey = "cuih3b_section_heights_v1";
@@ -2530,7 +3550,7 @@ function createTimelineController(node) {
 
     function applySectionHeightsToDom(targetState) {
         if (!targetState) return;
-        tracksRow.style.height = `${targetState.previewH}px`;
+        tracksRow.style.flexBasis = `${targetState.previewH}px`;
         waveSection.style.height = `${targetState.waveH}px`;
         for (const sv of refSlotViews) {
             sv.card.style.height = `${targetState.refH}px`;
@@ -2562,7 +3582,7 @@ function createTimelineController(node) {
         "Drag to resize preview height",
         (dy) => {
             state.previewH = clamp(state.previewH + dy, MIN_PREVIEW_H, MAX_PREVIEW_H);
-            tracksRow.style.height = `${state.previewH}px`;
+            tracksRow.style.flexBasis = `${state.previewH}px`;
             refreshDomWidgetHeight(true);
         },
         persistHeights
@@ -3013,10 +4033,10 @@ function createTimelineController(node) {
     let domWidgetRef = null;
 
     function enforceNodeDimensions() {
-        const w = Math.max(MIN_WIDTH, Number(state.size[0]) || DEFAULT_WIDTH);
-        const h = Math.max(MIN_HEIGHT, Number(state.size[1]) || DEFAULT_HEIGHT, getTotalDomHeight() + 120);
+        const w = Math.max(MIN_WIDTH, Number(state.size?.[0]) || DEFAULT_WIDTH);
+        const h = Math.max(MIN_HEIGHT, Number(state.size?.[1]) || DEFAULT_HEIGHT);
         state.size = [w, h];
-        if (Array.isArray(node.size)) {
+        if (isSizePair(node.size)) {
             const curW = Number(node.size[0]) || 0;
             const curH = Number(node.size[1]) || 0;
             if (Math.abs(curW - w) > 2 || Math.abs(curH - h) > 2) {
@@ -3033,12 +4053,6 @@ function createTimelineController(node) {
     }
 
     function refreshDomWidgetHeight(skipNodeResize = false) {
-        if (domWidgetRef) {
-            domWidgetRef.computeSize = function () {
-                const w = Math.max(MIN_WIDTH - 24, Number(state.size[0] - 24) || (DEFAULT_WIDTH - 24));
-                return [w, getTotalDomHeight()];
-            };
-        }
         if (!skipNodeResize) {
             enforceNodeDimensions();
         }
@@ -3106,7 +4120,7 @@ function createTimelineController(node) {
         slotA.renderSlotTrim();
         slotB.renderSlotTrim();
 
-        tracksRow.style.height = `${state.previewH}px`;
+        tracksRow.style.flexBasis = `${state.previewH}px`;
         waveSection.style.height = `${state.waveH}px`;
         promptTextarea.style.height = `${state.promptH}px`;
 
@@ -3122,9 +4136,11 @@ function createTimelineController(node) {
         const aActive = clamp(state.aTrim[1] - state.aTrim[0], 0.05, 1.0);
         const bActive = clamp(state.bTrim[1] - state.bTrim[0], 0.05, 1.0);
         const frames = Math.round(state.bridgeSec * 24);
+        const midLabel = state.bridgeMode === "a_extend" ? "EXTEND" : "BRIDGE";
+        bridgeTitle.textContent = midLabel;
         infoLabel.innerHTML = `
             <span><b>A</b>: ${(aActive * state.videoADuration).toFixed(2)}s</span>
-            <span><b>BRIDGE</b>: ${state.bridgeSec.toFixed(1)}s (${frames}f@24fps)</span>
+            <span><b>${midLabel}</b>: ${state.bridgeSec.toFixed(1)}s (${frames}f@24fps)</span>
             <span><b>B</b>: ${(bActive * state.videoBDuration).toFixed(2)}s</span>
         `;
 
@@ -3171,10 +4187,42 @@ function createTimelineController(node) {
             hideOnZoom: false,
         });
         if (domWidgetRef) {
-            domWidgetRef.computeSize = function () {
-                const w = Math.max(MIN_WIDTH - 24, Number(state.size[0] - 24) || (DEFAULT_WIDTH - 24));
-                return [w, getTotalDomHeight()];
+            domWidgetRef.computeSize = function (width) {
+                const w = Math.max(MIN_WIDTH - 24, Number(width) || Number(state.size?.[0] - 24) || (DEFAULT_WIDTH - 24));
+                return [w, Math.max(360, MIN_HEIGHT - 100)];
             };
+            domWidgetRef.computeLayoutSize = function () {
+                if (this.options?.hideOnZoom && app.canvas?.ds?.scale < 0.5) {
+                    return { minHeight: 0, maxHeight: 0, minWidth: 0, maxWidth: 0 };
+                }
+                return {
+                    minHeight: Math.max(360, MIN_HEIGHT - 100),
+                    maxHeight: undefined,
+                    minWidth: MIN_WIDTH - 24,
+                    maxWidth: undefined,
+                };
+            };
+            const origDomDraw = domWidgetRef.draw;
+            if (typeof origDomDraw === "function") {
+                domWidgetRef.draw = function (ctx, targetNode, widgetWidth, y, widgetHeight) {
+                    if (isVueNodesMode()) {
+                        return origDomDraw.apply(this, arguments);
+                    }
+                    const rawH = targetNode?.size?.[1];
+                    const nodeH = Number.isFinite(Number(rawH)) ? Number(rawH) : 0;
+                    const yNum = Number.isFinite(Number(y)) ? Number(y) : 0;
+                    const availH = nodeH > 0
+                        ? Math.max(360, Math.round(nodeH - Math.max(0, yNum) - 10))
+                        : Math.max(360, Math.round(Number(widgetHeight) || getTotalDomHeight()));
+                    this.computedHeight = availH;
+                    if (this.element && this.element.style) {
+                        if (this.element.style.display === "none") this.element.style.display = "flex";
+                        if (this.element.style.visibility === "hidden") this.element.style.visibility = "visible";
+                        if (this.element.style.opacity === "0") this.element.style.opacity = "1";
+                    }
+                    return origDomDraw.call(this, ctx, targetNode, widgetWidth, yNum, availH);
+                };
+            }
         }
     }
 
@@ -3182,7 +4230,10 @@ function createTimelineController(node) {
         const w = node.widgets?.find((item) => item.name === hiddenName);
         if (w) {
             w.hidden = true;
+            if (!w.options) w.options = {};
+            w.options.hidden = true;
             w.computeSize = () => [0, -4];
+            w.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0, maxWidth: 0 });
             if (w.element && w.element.style) {
                 w.element.style.display = "none";
             }
@@ -3203,35 +4254,55 @@ function createTimelineController(node) {
     enforceNodeDimensions();
 
     function applyStoredSize(forceNodeResize = false) {
-        const currentState = ensureNodeState(node);
-        const w = Math.max(MIN_WIDTH, Number(currentState.size[0]) || DEFAULT_WIDTH);
-        const h = Math.max(MIN_HEIGHT, Number(currentState.size[1]) || DEFAULT_HEIGHT);
-        currentState.size = [w, h];
+        const w = Math.max(MIN_WIDTH, Number(state.size?.[0]) || DEFAULT_WIDTH);
+        const h = Math.max(MIN_HEIGHT, Number(state.size?.[1]) || DEFAULT_HEIGHT);
+        state.size = [w, h];
 
-        if (forceNodeResize && Array.isArray(node.size)) {
+        if (forceNodeResize && isSizePair(node.size)) {
             if (Math.abs(node.size[0] - w) > 1 || Math.abs(node.size[1] - h) > 1) {
                 node.setSize([w, h]);
             }
         }
         drawWaveform();
-        syncWidgetValue(node, currentState);
+        syncWidgetValue(node, state);
     }
+
+    const ioCtrl = installCollapsibleIoSlots(node, {
+        buttonEl: toggleSlotsBtn,
+        getRoot: () => root,
+        getCollapsed: () => Boolean(state.slotsCollapsed),
+        setCollapsed: (v) => {
+            state.slotsCollapsed = Boolean(v);
+        },
+        defaultW: DEFAULT_WIDTH,
+        slotPattern: IO_SLOT_PATTERN,
+        onAfterChange: (nextColl) => {
+            state.slotsCollapsed = Boolean(nextColl);
+            node.__jvxSlotsCollapsed = Boolean(nextColl);
+            syncWidgetValue(node, state);
+        },
+        onBeforeSerialize: (wasCollapsed) => {
+            state.slotsCollapsed = Boolean(wasCollapsed);
+            node.__jvxSlotsCollapsed = Boolean(wasCollapsed);
+            syncWidgetValue(node, state);
+        },
+    });
 
     const prevOnResize = node.onResize;
     node.onResize = function (size) {
-        if (Array.isArray(size)) {
+        if (isSizePair(size)) {
             pruneStrayWidgetsAndInputs(node);
-            const st = ensureNodeState(node);
-            st.size = [
+            state.size = [
                 Math.max(MIN_WIDTH, Number(size[0]) || DEFAULT_WIDTH),
                 Math.max(MIN_HEIGHT, Number(size[1]) || DEFAULT_HEIGHT),
             ];
-            size[0] = st.size[0];
-            size[1] = st.size[1];
+            size[0] = state.size[0];
+            size[1] = state.size[1];
         }
         if (typeof prevOnResize === "function") {
             prevOnResize.apply(this, arguments);
         }
+        ioCtrl.refreshCanvasIfCollapsed();
         drawWaveform();
         syncWidgetValue(node, state);
     };
@@ -3242,11 +4313,23 @@ function createTimelineController(node) {
             prevOnConnectionsChange.apply(this, arguments);
         }
         syncPromptConnectionUI(node, promptSocketBtn, promptTextarea);
+        ioCtrl.updateButtonLabel();
+        ioCtrl.refreshCanvasIfCollapsed();
+    };
+
+    const prevOnRemoved = node.onRemoved;
+    node.onRemoved = function () {
+        ioCtrl.cleanup();
+        if (typeof prevOnRemoved === "function") {
+            return prevOnRemoved.apply(this, arguments);
+        }
     };
 
     if (typeof ResizeObserver !== "undefined") {
         const ro = new ResizeObserver(() => {
             drawWaveform();
+            slotA.scheduleFilmstripResize();
+            slotB.scheduleFilmstripResize();
         });
         ro.observe(root);
     }
@@ -3255,16 +4338,25 @@ function createTimelineController(node) {
     const promptWidget = node.widgets?.find((w) => w.name === "prompt");
 
     const prevOnConfigure = node.onConfigure;
-    node.onConfigure = function () {
+    node.onConfigure = function (info) {
         if (typeof prevOnConfigure === "function") {
             prevOnConfigure.apply(this, arguments);
         }
         pruneStrayWidgetsAndInputs(node);
-        const st = ensureNodeState(node);
-        const propSaved = (node.properties && typeof node.properties.cuih3bSavedState === "object")
-            ? node.properties.cuih3bSavedState
-            : null;
-        const w = stateWidget?.value;
+        const infoProps = (info && typeof info.properties === "object") ? info.properties : null;
+        const propSaved = (infoProps && typeof infoProps.cuih3bSavedState === "object")
+            ? infoProps.cuih3bSavedState
+            : ((node.properties && typeof node.properties.cuih3bSavedState === "object")
+                ? node.properties.cuih3bSavedState
+                : null);
+        const propTimeline = (infoProps && typeof infoProps.timelineUI === "object")
+            ? infoProps.timelineUI
+            : ((node.properties && typeof node.properties.timelineUI === "object")
+                ? node.properties.timelineUI
+                : null);
+
+        const latestStateWidget = node.widgets?.find((item) => item.name === "timeline_state") || stateWidget;
+        const w = latestStateWidget?.value;
         let parsed = null;
         if (typeof w === "string" && w.trim()) {
             try {
@@ -3273,7 +4365,30 @@ function createTimelineController(node) {
                 parsed = null;
             }
         }
-        const src = (parsed && typeof parsed === "object") ? parsed : (propSaved || {});
+        const src = {
+            ...(propTimeline || {}),
+            ...(propSaved || {}),
+            ...(parsed && typeof parsed === "object" ? parsed : {}),
+        };
+
+        // Determine authoritative slotsCollapsed from all serialized sources before ensureNodeState runs
+        let restoredCollapsed = false;
+        if (typeof parsed?.slotsCollapsed === "boolean") {
+            restoredCollapsed = parsed.slotsCollapsed;
+        } else if (typeof infoProps?.cuih3b_slots_collapsed === "boolean") {
+            restoredCollapsed = infoProps.cuih3b_slots_collapsed;
+        } else if (typeof node.properties?.cuih3b_slots_collapsed === "boolean") {
+            restoredCollapsed = node.properties.cuih3b_slots_collapsed;
+        } else if (typeof propSaved?.slotsCollapsed === "boolean") {
+            restoredCollapsed = propSaved.slotsCollapsed;
+        } else if (typeof propTimeline?.slotsCollapsed === "boolean") {
+            restoredCollapsed = propTimeline.slotsCollapsed;
+        }
+        node.__jvxSlotsCollapsed = restoredCollapsed;
+        node.properties = node.properties || {};
+        node.properties.cuih3b_slots_collapsed = restoredCollapsed;
+
+        const st = ensureNodeState(node);
         if (Array.isArray(src.uiSize) && src.uiSize.length === 2) {
             st.size = [
                 Math.max(MIN_WIDTH, Number(src.uiSize[0]) || DEFAULT_WIDTH),
@@ -3293,9 +4408,9 @@ function createTimelineController(node) {
         } else if (propSaved && typeof propSaved.bridgeSec === "number" && Number.isFinite(propSaved.bridgeSec)) {
             st.bridgeSec = Math.max(0.1, propSaved.bridgeSec);
         }
-        if (["ab", "head_b", "a_loop", "a_retake"].includes(src.bridgeMode)) {
+        if (["ab", "head_b", "a_extend", "a_loop", "a_retake"].includes(src.bridgeMode)) {
             st.bridgeMode = src.bridgeMode;
-        } else if (propSaved && ["ab", "head_b", "a_loop", "a_retake"].includes(propSaved.bridgeMode)) {
+        } else if (propSaved && ["ab", "head_b", "a_extend", "a_loop", "a_retake"].includes(propSaved.bridgeMode)) {
             st.bridgeMode = propSaved.bridgeMode;
         }
         if (typeof src.prompt === "string") st.prompt = src.prompt;
@@ -3309,6 +4424,14 @@ function createTimelineController(node) {
         if (typeof src.refH === "number") st.refH = clamp(src.refH, MIN_REF_H, MAX_REF_H);
         if (typeof src.samplerCollapsed === "boolean") st.samplerCollapsed = src.samplerCollapsed;
         if (["fixed", "increment", "decrement", "randomize"].includes(src.seedMode)) st.seedMode = src.seedMode;
+        if (typeof src.filmstripEnabled === "boolean") {
+            st.filmstripEnabled = src.filmstripEnabled;
+        } else {
+            try {
+                const lsFs = window.localStorage?.getItem("cuih3b_filmstrip_enabled_v1");
+                if (lsFs === "0" || lsFs === "1") st.filmstripEnabled = (lsFs === "1");
+            } catch { /* ignore */ }
+        }
         if (Array.isArray(src.refImages)) {
             st.refImages = [0, 1, 2, 3].map((idx) => (typeof src.refImages[idx] === "string" ? src.refImages[idx] : ""));
         }
@@ -3325,6 +4448,11 @@ function createTimelineController(node) {
         state.videoBDuration = st.videoBDuration;
         state.samplerCollapsed = st.samplerCollapsed;
         state.seedMode = st.seedMode;
+        st.slotsCollapsed = Boolean(restoredCollapsed);
+        state.slotsCollapsed = Boolean(restoredCollapsed);
+        node.__jvxSlotsCollapsed = state.slotsCollapsed;
+        state.filmstripEnabled = st.filmstripEnabled !== false;
+        if (typeof syncFilmstripAllSlots === "function") syncFilmstripAllSlots();
 
         const savedH = readBackupHeights() || node.properties?.cuih3bSavedHeights;
         if (savedH && typeof savedH === "object") {
@@ -3374,9 +4502,17 @@ function createTimelineController(node) {
 
         applyStoredSize(true);
         updateUI();
+        ioCtrl.applyCollapse(true);
     };
 
     requestAnimationFrame(() => {
+        try {
+            const lsFs = window.localStorage?.getItem("cuih3b_filmstrip_enabled_v1");
+            if (lsFs === "0" || lsFs === "1") {
+                state.filmstripEnabled = (lsFs === "1");
+            }
+        } catch { /* ignore */ }
+        if (typeof syncFilmstripAllSlots === "function") syncFilmstripAllSlots();
         players.a?.restoreFromSavedState(state.videoAName, state.videoADuration, state.aTrim);
         players.b?.restoreFromSavedState(state.videoBName, state.videoBDuration, state.bTrim);
         const savedH = readBackupHeights() || node.properties?.cuih3bSavedHeights;
@@ -3389,6 +4525,8 @@ function createTimelineController(node) {
         applySectionHeightsToDom(state);
         applyStoredSize(true);
         updateUI();
+        node.__jvxSlotsCollapsed = Boolean(state.slotsCollapsed);
+        ioCtrl.applyCollapse(true);
     });
 
     let isNodeActive = false;
@@ -3444,7 +4582,7 @@ function createTimelineController(node) {
                     isNodeActive = false;
                     return;
                 }
-                if ((state.bridgeMode === "a_loop" || state.bridgeMode === "a_retake") && !hasA) {
+                if ((state.bridgeMode === "a_extend" || state.bridgeMode === "a_loop" || state.bridgeMode === "a_retake") && !hasA) {
                     statusStageText.textContent = "Warning: Video A required";
                     statusStageText.style.color = "#fbbf24";
                     isNodeActive = false;

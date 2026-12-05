@@ -371,7 +371,7 @@ class ComfyUIH3Bridge:
                 "enable_deflicker": ("BOOLEAN", {"default": True}),
                 "deflicker_strength": ("FLOAT", {"default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.1}),
-                "prompt": ("STRING", {"default": "", "multiline": True}),
+                "prompt": ("STRING", {"default": "", "multiline": False}),
                 "timeline_state": (
                     "STRING",
                     {
@@ -570,7 +570,7 @@ class ComfyUIH3Bridge:
         b_end = max(b_start + 0.01, min(1.0, float(b_trim[1])))
 
         bridge_mode = str(state.get("bridgeMode") or "ab").strip()
-        if bridge_mode not in ("ab", "head_b", "a_loop", "a_retake"):
+        if bridge_mode not in ("ab", "head_b", "a_extend", "a_loop", "a_retake"):
             bridge_mode = "ab"
 
         has_a = bool(video_a and video_a != "none")
@@ -583,8 +583,8 @@ class ComfyUIH3Bridge:
             msg = "Warning: Video B is required for Head-Video B mode."
             _send_h3_progress(unique_id, msg, 0.0)
             raise ValueError(msg)
-        if bridge_mode in ("a_loop", "a_retake") and not has_a:
-            msg = "Warning: Video A is required for Video A Loop / Retake mode."
+        if bridge_mode in ("a_extend", "a_loop", "a_retake") and not has_a:
+            msg = "Warning: Video A is required for Video A Extend / Loop / Retake mode."
             _send_h3_progress(unique_id, msg, 0.0)
             raise ValueError(msg)
 
@@ -607,6 +607,9 @@ class ComfyUIH3Bridge:
         if bridge_mode == "head_b":
             video_a_images, video_a_audio = self._empty_image(), self._empty_audio()
             video_b_images, video_b_audio = self._load_video_frames_and_audio(video_b, b_start, b_end)
+        elif bridge_mode == "a_extend":
+            video_a_images, video_a_audio = self._load_video_frames_and_audio(video_a, a_start, a_end)
+            video_b_images, video_b_audio = self._empty_image(), self._empty_audio()
         elif bridge_mode == "a_retake":
             # Video A Retake (strictly interior trim range: leading + retake + trailing):
             # - Before trim [0.0, a_start] = leading segment (pre-retake, must be non-empty)
@@ -688,7 +691,18 @@ class ComfyUIH3Bridge:
             else float(va_norm.shape[0]) / safe_fps
         )
 
-        if bridge_mode == "a_loop":
+        if bridge_mode == "a_extend":
+            # Video A Extend: continue after the end of trimmed Video A (start guide only, no end guide)
+            guide_start_frames = va_norm[a_tail_start : va_norm.shape[0]].contiguous()
+            if guide_start_frames.shape[0] < offset and va_norm.shape[0] > 0:
+                pad_n = offset - guide_start_frames.shape[0]
+                guide_start_frames = torch.cat([guide_start_frames[:1].repeat(pad_n, 1, 1, 1), guide_start_frames], dim=0).contiguous()
+            if guide_start_frames.shape[0] == 0:
+                guide_start_frames = va_norm[:1].contiguous()
+            guide_end_frames = None
+            guide_start_audio = _trim_audio_dict(video_a_audio, max(0.0, a_total_sec - offset_sec), a_total_sec)
+            guide_end_audio = None
+        elif bridge_mode == "a_loop":
             # Video A Loop: connect end of Video A -> generated bridge -> start of Video A
             # - Start guide (frame_idx=0): trailing offset frames & audio of Video A
             # - End guide (frame_idx=-offset): leading offset frames & audio of Video A
@@ -796,20 +810,21 @@ class ComfyUIH3Bridge:
                 if isinstance(guide_start_out, (list, tuple)) and len(guide_start_out) > 1 and isinstance(guide_start_out[1], dict):
                     latent = guide_start_out[1]
 
-        guide_end_out = _call_registered_node(
-            "MiniMaxH3AddGuide",
-            positive=cond,
-            latent=latent,
-            vae=vae_video,
-            audio_vae=vae_audio,
-            image=guide_end_frames,
-            audio=guide_end_audio,
-            frame_idx=-int(offset),
-        )
-        if guide_end_out is not None:
-            cond = guide_end_out[0]
-            if isinstance(guide_end_out, (list, tuple)) and len(guide_end_out) > 1 and isinstance(guide_end_out[1], dict):
-                latent = guide_end_out[1]
+        if bridge_mode != "a_extend":
+            guide_end_out = _call_registered_node(
+                "MiniMaxH3AddGuide",
+                positive=cond,
+                latent=latent,
+                vae=vae_video,
+                audio_vae=vae_audio,
+                image=guide_end_frames,
+                audio=guide_end_audio,
+                frame_idx=-int(offset),
+            )
+            if guide_end_out is not None:
+                cond = guide_end_out[0]
+                if isinstance(guide_end_out, (list, tuple)) and len(guide_end_out) > 1 and isinstance(guide_end_out[1], dict):
+                    latent = guide_end_out[1]
 
         _send_h3_progress(unique_id, "Sampling...", 0.40)
         sampled_latent, denoised_latent = self._sample_latent(
@@ -838,6 +853,8 @@ class ComfyUIH3Bridge:
                     v_lat, a_lat = sep_res[0], sep_res[1]
                     up_w = max(64, int(upscale_width))
                     up_h = max(64, int(upscale_height))
+                    if (width > height and up_w < up_h) or (height > width and up_w > up_h):
+                        up_w, up_h = up_h, up_w
                     up_res = _call_registered_node(
                         "MiniMaxH3LatentUpscaleWithModel",
                         model=latent_upscale_model,
@@ -878,7 +895,15 @@ class ComfyUIH3Bridge:
 
                             va_up = _resize_image_batch_to(video_a_images, up_w, up_h)
                             vb_up = _resize_image_batch_to(video_b_images, up_w, up_h)
-                            if bridge_mode == "a_loop":
+                            if bridge_mode == "a_extend":
+                                g_start_up_frames = va_up[max(0, va_up.shape[0] - offset) : va_up.shape[0]].contiguous()
+                                if g_start_up_frames.shape[0] < offset and va_up.shape[0] > 0:
+                                    pad_n = offset - g_start_up_frames.shape[0]
+                                    g_start_up_frames = torch.cat([g_start_up_frames[:1].repeat(pad_n, 1, 1, 1), g_start_up_frames], dim=0).contiguous()
+                                if g_start_up_frames.shape[0] == 0:
+                                    g_start_up_frames = va_up[:1].contiguous()
+                                g_end_up_frames = None
+                            elif bridge_mode == "a_loop":
                                 g_start_up_frames = va_up[max(0, va_up.shape[0] - offset) : va_up.shape[0]].contiguous()
                                 if g_start_up_frames.shape[0] == 0:
                                     g_start_up_frames = va_up[:1].contiguous()
@@ -903,18 +928,19 @@ class ComfyUIH3Bridge:
                                 if up_g_start is not None:
                                     up_cond = up_g_start[0]
 
-                            up_g_end = _call_registered_node(
-                                "MiniMaxH3AddGuide",
-                                positive=up_cond,
-                                latent=up_latent,
-                                vae=vae_video,
-                                audio_vae=vae_audio,
-                                image=g_end_up_frames,
-                                audio=guide_end_audio,
-                                frame_idx=-int(offset),
-                            )
-                            if up_g_end is not None:
-                                up_cond = up_g_end[0]
+                            if bridge_mode != "a_extend":
+                                up_g_end = _call_registered_node(
+                                    "MiniMaxH3AddGuide",
+                                    positive=up_cond,
+                                    latent=up_latent,
+                                    vae=vae_video,
+                                    audio_vae=vae_audio,
+                                    image=g_end_up_frames,
+                                    audio=guide_end_audio,
+                                    frame_idx=-int(offset),
+                                )
+                                if up_g_end is not None:
+                                    up_cond = up_g_end[0]
 
                             up_sampled, _ = self._sample_latent(
                                 model=model,
@@ -972,6 +998,9 @@ class ComfyUIH3Bridge:
         if bridge_mode == "head_b":
             combined_img = _extend_with_overlap(cut_img_out, vb_out, offset)
             combined_aud = _concat_audio_with_overlap(cut_aud, video_b_audio, ov_sec)
+        elif bridge_mode == "a_extend":
+            combined_img = _extend_with_overlap(va_out, cut_img_out, offset)
+            combined_aud = _concat_audio_with_overlap(video_a_audio, cut_aud, ov_sec)
         elif bridge_mode == "a_loop":
             # Trim trailing overlap frames/audio from generated bridge so loop end doesn't duplicate Video A start
             n_cut = cut_img_out.shape[0] if isinstance(cut_img_out, torch.Tensor) else 0
