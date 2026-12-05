@@ -23,16 +23,11 @@ Compatible with both **Nodes 1.0** and **Nodes 2.0**.
 ## Bridge Modes & Assembly Order
 
 - **`ab` (Video A -> Bridge -> Video B)**: Uses Video A tail and Video B head as guides and overlap-blends `Video A -> Generated Bridge -> Video B`.
-  ![Mode AB](assets/mode_ab.png)
 - **`head_b` (Head Cut -> Video B)**: Locks Video A, generates a leading cut into Video B, and overlap-blends `Generated Cut -> Video B`.
-  ![Mode Head B](assets/mode_head_b.png)
 - **`a_extend` (Video A Extend — Video A -> Extend)**: Locks Video B, uses the trailing `overlap_offset` frames and audio of trimmed Video A as the start guide only, and overlap-blends `Video A -> Generated Extension`.
 - **`a_loop` (Video A Loop)**: Locks Video B, uses Video A tail as start guide and Video A head as end guide, trims the trailing overlap portion from the generated segment during assembly, and overlap-blends `Video A + Trimmed Generated Bridge` so repeat playback loops smoothly back to the start.
-  ![Mode A Loop](assets/mode_a_loop.png)
 - **`a_retake` (Video A Retake)**: Locks Video B and splits Video A by trim bounds into leading (`[0, a_start]`), retake (`[a_start, a_end]`), and trailing (`[a_end, 1]`) segments, aligning the output frame count and audio duration to the original Video A.
   - **Interior range required**: Both leading and trailing segments must remain (`a_start > 0` and `a_end < 1`). Selecting either edge shows a real-time warning (`Warning: Retake requires interior trim`) and halts execution safely.
-  ![Mode A Retake](assets/mode_a_retake.png)
-
 ---
 
 ## Overview & Layout
