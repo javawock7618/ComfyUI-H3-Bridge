@@ -1,88 +1,74 @@
 # ComfyUI-H3-Bridge
 
-[日本語版 README はこちら](./README.ja.md)
+[日本語 README はこちら](./README.ja.md)
 
-An all-in-one ComfyUI custom node for **MiniMax-H3** video bridging: generate intermediate bridges between Video A and Video B, leading head cuts, trailing video extensions (**Video A Extend**), seamless loops, or interior retakes—complete with timeline preview, lightweight frame-strip trimming with ON/OFF toggle, waveform inspection, collapsible I/O slots, vertical resize support, persistent prompts/reference images, optional latent upscaling (with automatic aspect-ratio orientation swap) and deflickering, and overlap-blended assembly.
+An all-in-one **MiniMax-H3** ComfyUI custom node for **Video A–B Bridge**, **Head Cut → Video B**, **Video A Extend**, **Video A Loop**, and **Video A Retake**, featuring an interactive timeline UI with playback preview, lightweight filmstrip trimmer (`🎞 ON / OFF`), audio waveform view, collapsible I/O slots, vertical resize support, reference image slots (0–4), aspect-matched Pass 2 Latent Upscale, VideoDeflicker, and smooth overlap blending.
 
-Compatible with both **Nodes 1.0** and **Nodes 2.0**.
+Compatible with both **Nodes 1.0** and **Nodes 2.0 (Frontend 1.61+)**.
 
-> **Note:** This custom node was created with **Gemini** and is released under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE).
-
----
-
-## What's New in v0.2.0
-
-- **Video A Extend (`a_extend`) Mode**: The mirror counterpart to `Head Cut -> Video B`. Continues directly after the end of trimmed Video A (`Video A -> Generated Extension`) without requiring Video B.
-- **Lightweight Filmstrip & `🎞 ON / OFF` Toggle**: Uses a dedicated off-screen `<video>` decoder with fixed full-timeline caching so dragging trim handles never triggers stuttering or re-decoding. Includes an `🎞 ON / OFF` button (persisted across reloads) to disable thumbnails completely when desired.
-- **Collapsible I/O Slots (`▾ I/O` / `▸ I/O`)**: Collapse or expand input/output sockets with a live connection-count badge (e.g. `(4→2)`), safe across Nodes 1.0 & Nodes 2.0, copy/paste, and workflow tab switching.
-- **Vertical Resize Support**: Dragging the node taller smoothly expands the internal preview stage across both Nodes 1.0 and Nodes 2.0 (Frontend 1.61+).
-- **Auto-Swap `Upscale W / H` by Aspect Ratio**: Switching `Aspect Ratio` between portrait (`9:16`, `3:4`) and landscape (`16:9`, `4:3`, `21:9`) automatically swaps `Upscale W` and `Upscale H` in the UI, with a matching backend safeguard at runtime.
+> **Note:** This custom node was created with **Gemini**. Released under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](./LICENSE).
 
 ---
 
-## Bridge Modes & Assembly Order
+## What's New in v0.2.2
 
-- **`ab` (Video A -> Bridge -> Video B)**: Uses Video A tail and Video B head as guides and overlap-blends `Video A -> Generated Bridge -> Video B`.
-- **`head_b` (Head Cut -> Video B)**: Locks Video A, generates a leading cut into Video B, and overlap-blends `Generated Cut -> Video B`.
-- **`a_extend` (Video A Extend — Video A -> Extend)**: Locks Video B, uses the trailing `overlap_offset` frames and audio of trimmed Video A as the start guide only, and overlap-blends `Video A -> Generated Extension`.
-- **`a_loop` (Video A Loop)**: Locks Video B, uses Video A tail as start guide and Video A head as end guide, trims the trailing overlap portion from the generated segment during assembly, and overlap-blends `Video A + Trimmed Generated Bridge` so repeat playback loops smoothly back to the start.
-- **`a_retake` (Video A Retake)**: Locks Video B and splits Video A by trim bounds into leading (`[0, a_start]`), retake (`[a_start, a_end]`), and trailing (`[a_end, 1]`) segments, aligning the output frame count and audio duration to the original Video A.
-  - **Interior range required**: Both leading and trailing segments must remain (`a_start > 0` and `a_end < 1`). Selecting either edge shows a real-time warning (`Warning: Retake requires interior trim`) and halts execution safely.
----
+- **Exact Source Aspect-Ratio & Isotropic 1/2 Pass 1 → Pass 2 Alignment**:
+  - Automatically matches Pass 1 resolution `(width, height)` to the source video's actual aspect ratio and prefers an exact isotropic 1/2 scale of Pass 2 (`upscale_width / 2`, `upscale_height / 2`) when valid (e.g., `1920×1088` → Pass 1 `960×544` → Pass 2 `1920×1088`, `0.00%` aspect distortion and exact `2.000x` scaling).
+  - Eliminates subtle background warping and seam drift across all 5 modes (`ab`, `head_b`, `a_extend`, `a_loop`, `a_retake`).
+- **Faster Pipeline & Lower Peak RAM/VRAM**:
+  - Added Pass 1 conditioning/guide and Pass 2 reference conditioning CPU LRU cache (skips redundant CLIP and guide encoding on re-runs with different seeds).
+  - Pre-allocated single-buffer overlap assembly with GPU chunked bicubic interpolation, eliminating redundant full-clip intermediate copies.
+  - Preserved clean Pass 1 audio latents for Pass 2 upscaling and unified `NestedTensor` device alignment.
+- **Seam & Guide Reliability Fixes**:
+  - Separated generation guide length (`offset_frames`) from tight 5-frame smoothstep (S-curve) combine blending.
+  - Fixed Pass 2 `MiniMaxH3AddGuide` `up_latent` propagation and padded short boundary guides (`< offset`) consistently across Pass 1 and Pass 2 in all modes.
+  - Aligned `a_retake` frame count strictly inside the interior region so boundary seams remain intact.
+  - Added ComfyUI V3 Autogrow (`ref_images`) support for `MiniMaxH3ReferenceToVideo` and `"hidden": {"unique_id": "UNIQUE_ID"}` for reliable stage progress updates.
+- **Frontend Stability**:
+  - Throttled resize waveform/state updates and prevented `control_after_generate` conflicts.
 
-## Overview & Layout
+## Previous Highlights (v0.2.0)
 
-1. **Top Sockets (Inputs & Outputs)**
-   - **Inputs**: `model` (`MODEL`), `clip` (`CLIP`), `vae_video` (`VAE`), `vae_audio` (`VAE`), optional `prompt_input` (`STRING`), optional `latent_upscale_model` (`LATENT_UPSCALE_MODEL`), and optional `optical_flow_model` (`*`).
-   - **Outputs**: `cut_image` (`IMAGE`), `cut_audio` (`AUDIO`), `combined_image` (`IMAGE`), `combined_audio` (`AUDIO`), and `fps` (`FLOAT`).
-2. **Left Column — Timeline, Trim Bar, Waveform, Reference Images & Prompt**
-   - **Top Status & Mode Bar**: Collapsible `▾ I/O` button, active duration readout for A / Bridge (or Extend) / B, 5 mode buttons (`ab`, `head_b`, `a_extend`, `a_loop`, `a_retake`), and a live progress bar (`0%`–`100%`).
-   - **Video A / Bridge / Video B Track Row**:
-     - **Video A & Video B Slots**: Load clips via drag-and-drop or the folder button. Includes a preview player above a frame-strip trim bar with `🎞 ON / OFF` toggle, `-` / `1.0x` / `+` zoom controls, draggable trim handles (`Shift + Click` snaps the nearest handle), and playback/volume/mute controls.
-     - **Bridge / Extend Slot**: Sets generated duration (`bridgeSec`) via slider or direct numeric input.
-   - **Audio Waveform Section**: Visualizes Video A and Video B waveforms with active trimmed ranges and the bridge region.
-   - **Reference Images Section (`REF 0`–`REF 3`)**: Four optional image slots supporting drop, folder picker, clear (`×`), and drag-and-drop reordering.
-   - **Prompt Section**: Multiline prompt box with a `prompt_input` (`STRING`) connection indicator and quick connect/unlink button.
-3. **Right Column — Sampler & Upscale Panel**
-   - Controls for `overlap_offset` (`5`, `22`, `39`, `56`), `aspect_ratio`, `megapixels`, `sampler_name`, `scheduler`, `steps`, `cfg`, `noise_seed` (with post-run seed mode selector: Fixed / +1 / -1 / Randomize), `ref_image_size`, `enable_latent_upscale`, `latent_upscale_steps`, `upscale_width`, `upscale_height` (auto-swapped on aspect ratio orientation change), `enable_deflicker`, `deflicker_strength`, and `fps`, plus a `Compact` / `Expand` toggle.
+- **Video A Extend (`a_extend`) Mode**: Extend trimmed Video A forward (Video B not required / locked).
+- **Lightweight Filmstrip & `🎞 ON / OFF` Toggle**: Dedicated offscreen thumbnail decoder with fixed timeline caching.
+- **Collapsible I/O Slots (`▾ I/O` / `▸ I/O`)**: Connection count badge (`in→out`), Nodes 1.0 / 2.0 compatible, preserved across reloads and copies.
+- **Vertical Resize & Aspect-Synced Upscale W/H Swap**.
 
 ---
 
-## Progress Stages
+## Supported Modes
 
-- `Conditioning...` (15%): Loading media/guides and preparing conditioning
-- `Sampling...` (40%–65%): Running sampling
-- `Upscaling...` (65%): Running latent upscale when `enable_latent_upscale` is enabled
-- `VAE decoding...` (82%): Decoding video and audio latents and resizing
-- `Deflickering...` (91%): Running deflicker when `enable_deflicker` is enabled
-- `Combining timeline...` (94%): Assembling and overlap-blending output tracks
-- `Completed` (100%): Finished
-
----
-
-## Unconnected Optional Model Fallback
-
-- If `enable_latent_upscale` is enabled without `latent_upscale_model` connected, upscaling is skipped and execution continues at base resolution.
-- If `enable_deflicker` is enabled without `optical_flow_model` connected, execution completes using built-in temporal luminance smoothing and frame blending.
+| Mode | Required Video | Description |
+| :--- | :--- | :--- |
+| **Video A → Bridge → Video B** (`ab`) | Video A + Video B | Generates a smooth bridge connecting trimmed Video A to trimmed Video B. |
+| **Head Cut → Video B** (`head_b`) | Video B | Generates a leading cut that flows smoothly into Video B. |
+| **Video A Extend** (`a_extend`) | Video A | Extends the end of trimmed Video A forward. |
+| **Video A Loop** (`a_loop`) | Video A | Generates a looping transition from the end of Video A back to its start. |
+| **Video A Retake** (`a_retake`) | Video A | Regenerates an interior trimmed range of Video A while keeping the original total frame count and surrounding segments intact. *(Requires an interior trim range; edge trims show a warning.)* |
 
 ---
 
 ## Installation
 
-1. Clone or place `ComfyUI-H3-Bridge` inside `ComfyUI/custom_nodes/`:
-   ```bash
-   cd ComfyUI/custom_nodes
-   git clone https://github.com/javawock7618/ComfyUI-H3-Bridge.git
-   ```
-2. Install dependencies if needed:
-   ```bash
-   pip install -r ComfyUI-H3-Bridge/requirements.txt
-   ```
-3. Restart ComfyUI and hard-reload your browser (`Ctrl + F5` / `Cmd + Shift + R`).
-4. See [workflows/ComfyUI-H3-Bridge-example.json](workflows/ComfyUI-H3-Bridge-example.json) for an example workflow.
+### ComfyUI Registry / ComfyUI-Manager
+Search for **`ComfyUI-H3-Bridge`** (`comfyui-h3-bridge`) or install via CLI:
+```bash
+comfy node registry-install comfyui-h3-bridge
+```
+
+### Manual Installation
+```bash
+cd ComfyUI/custom_nodes
+git clone https://github.com/javawock7618/ComfyUI-H3-Bridge.git
+cd ComfyUI-H3-Bridge
+pip install -r requirements.txt
+```
+Restart ComfyUI and hard-reload your browser (`Ctrl + F5` / `Cmd + Shift + R`).
+
+See [workflows/ComfyUI-H3-Bridge-example.json](./workflows/ComfyUI-H3-Bridge-example.json) for an example workflow.
 
 ---
 
 ## License
 
-GNU General Public License v3.0 (GPL-3.0) — see [LICENSE](LICENSE).
+GNU General Public License v3.0 (GPL-3.0) — see [LICENSE](./LICENSE).

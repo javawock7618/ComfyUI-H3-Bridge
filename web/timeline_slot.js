@@ -295,10 +295,17 @@ function pruneStrayWidgetsAndInputs(node) {
     if (Array.isArray(node.widgets)) {
         for (let i = node.widgets.length - 1; i >= 0; i--) {
             const w = node.widgets[i];
-            if (w && w.name === "seed_mode") {
+            if (w && (w.name === "seed_mode" || w.name === "control_after_generate")) {
+                if (w.name === "control_after_generate") {
+                    w.value = "fixed";
+                }
                 w.hidden = true;
-                w.type = "hidden";
-                w.computeSize = () => [0, 0];
+                if (!w.options) w.options = {};
+                w.options.hidden = true;
+                w.computeSize = () => [0, -4];
+                w.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0, maxWidth: 0 });
+                if (w.element && w.element.style) w.element.style.display = "none";
+                if (w.inputEl && w.inputEl.style) w.inputEl.style.display = "none";
             }
         }
     }
@@ -1288,7 +1295,7 @@ function isVueNodesMode() {
 }
 
 function isSizePair(val) {
-    return Array.isArray(val) && val.length >= 2 && Number.isFinite(Number(val[0])) && Number.isFinite(Number(val[1]));
+    return val != null && typeof val.length === "number" && val.length >= 2 && Number.isFinite(Number(val[0])) && Number.isFinite(Number(val[1]));
 }
 
 function isLiveGraphNode(node) {
@@ -4226,9 +4233,12 @@ function createTimelineController(node) {
         }
     }
 
-    for (const hiddenName of ["timeline_state", "prompt", ...SAMPLER_WIDGET_NAMES]) {
+    for (const hiddenName of ["timeline_state", "prompt", "control_after_generate", ...SAMPLER_WIDGET_NAMES]) {
         const w = node.widgets?.find((item) => item.name === hiddenName);
         if (w) {
+            if (hiddenName === "control_after_generate") {
+                w.value = "fixed";
+            }
             w.hidden = true;
             if (!w.options) w.options = {};
             w.options.hidden = true;
@@ -4288,10 +4298,27 @@ function createTimelineController(node) {
         },
     });
 
+    let _waveRafId = null;
+    const scheduleWaveformDraw = () => {
+        if (_waveRafId !== null) return;
+        _waveRafId = requestAnimationFrame(() => {
+            _waveRafId = null;
+            drawWaveform();
+        });
+    };
+
+    let _resizeSyncTimer = null;
+    const scheduleResizeSync = () => {
+        if (_resizeSyncTimer !== null) clearTimeout(_resizeSyncTimer);
+        _resizeSyncTimer = setTimeout(() => {
+            _resizeSyncTimer = null;
+            syncWidgetValue(node, state);
+        }, 250);
+    };
+
     const prevOnResize = node.onResize;
     node.onResize = function (size) {
         if (isSizePair(size)) {
-            pruneStrayWidgetsAndInputs(node);
             state.size = [
                 Math.max(MIN_WIDTH, Number(size[0]) || DEFAULT_WIDTH),
                 Math.max(MIN_HEIGHT, Number(size[1]) || DEFAULT_HEIGHT),
@@ -4303,8 +4330,8 @@ function createTimelineController(node) {
             prevOnResize.apply(this, arguments);
         }
         ioCtrl.refreshCanvasIfCollapsed();
-        drawWaveform();
-        syncWidgetValue(node, state);
+        scheduleWaveformDraw();
+        scheduleResizeSync();
     };
 
     const prevOnConnectionsChange = node.onConnectionsChange;
@@ -4317,22 +4344,35 @@ function createTimelineController(node) {
         ioCtrl.refreshCanvasIfCollapsed();
     };
 
+    let _rootResizeObserver = null;
+    if (typeof ResizeObserver !== "undefined") {
+        _rootResizeObserver = new ResizeObserver(() => {
+            scheduleWaveformDraw();
+            slotA.scheduleFilmstripResize();
+            slotB.scheduleFilmstripResize();
+        });
+        _rootResizeObserver.observe(root);
+    }
+
     const prevOnRemoved = node.onRemoved;
     node.onRemoved = function () {
+        if (_waveRafId !== null) {
+            cancelAnimationFrame(_waveRafId);
+            _waveRafId = null;
+        }
+        if (_resizeSyncTimer !== null) {
+            clearTimeout(_resizeSyncTimer);
+            _resizeSyncTimer = null;
+        }
+        if (_rootResizeObserver) {
+            try { _rootResizeObserver.disconnect(); } catch { /* ignore */ }
+            _rootResizeObserver = null;
+        }
         ioCtrl.cleanup();
         if (typeof prevOnRemoved === "function") {
             return prevOnRemoved.apply(this, arguments);
         }
     };
-
-    if (typeof ResizeObserver !== "undefined") {
-        const ro = new ResizeObserver(() => {
-            drawWaveform();
-            slotA.scheduleFilmstripResize();
-            slotB.scheduleFilmstripResize();
-        });
-        ro.observe(root);
-    }
 
     const stateWidget = node.widgets?.find((w) => w.name === "timeline_state");
     const promptWidget = node.widgets?.find((w) => w.name === "prompt");
