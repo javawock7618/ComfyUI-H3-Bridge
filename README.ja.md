@@ -10,6 +10,11 @@
 
 ---
 
+## v0.2.4 の主な修正点
+
+- **`Src Audio Driven` 有効時の `MiniMaxH3AddGuide` 映像 `noise_mask` 保持修正**:
+  - `a_extend` / `a_retake` / `head_b` でソース音声駆動（`Src Audio Driven`）が有効な際、Pass 1・Pass 2 ともに `MiniMaxH3AddGuide` が設定した映像ガイド側の `noise_mask` を上書きせずそのまま保持するよう修正しました。音声をロックしたまま、継ぎ目の映像連続性を維持します。
+
 ## v0.2.3 の主な新機能・改善点
 
 - **ソース音声駆動（`Src Audio Driven`・既定 ON）**:

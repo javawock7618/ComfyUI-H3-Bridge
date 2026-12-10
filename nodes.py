@@ -585,11 +585,39 @@ def _apply_source_audio_driven_latent(
 
         a_lat[..., t_s:t_e] = z_fit
 
-        v_mask = torch.ones_like(v_lat)
+        # Preserve any existing video/audio noise_mask created by MiniMaxH3AddGuide!
+        existing_nm = latent_dict.get("noise_mask")
+        ex_v_mask = None
+        ex_a_mask = None
+        ex_extra_masks = []
+        if existing_nm is not None:
+            if _is_nested_tensor(existing_nm):
+                ex_mems = list(existing_nm.unbind())
+                if len(ex_mems) >= 1 and isinstance(ex_mems[0], torch.Tensor):
+                    ex_v_mask = ex_mems[0]
+                if len(ex_mems) >= 2 and isinstance(ex_mems[1], torch.Tensor):
+                    ex_a_mask = ex_mems[1]
+                if len(ex_mems) > 2:
+                    ex_extra_masks = ex_mems[2:]
+            elif isinstance(existing_nm, torch.Tensor):
+                ex_v_mask = existing_nm
+
+        def _broadcast_mask_to(mask_t, target_t, default_fill=1.0):
+            if not isinstance(mask_t, torch.Tensor):
+                return torch.full_like(target_t, float(default_fill))
+            m = mask_t.detach().to(device=target_t.device, dtype=target_t.dtype)
+            if tuple(m.shape) == tuple(target_t.shape):
+                return m.clone()
+            try:
+                return torch.broadcast_to(m, target_t.shape).contiguous().clone()
+            except Exception:
+                return torch.full_like(target_t, float(default_fill))
+
+        v_mask = _broadcast_mask_to(ex_v_mask, v_lat, default_fill=1.0)
         if is_pass2:
             a_mask = torch.zeros_like(a_lat)
         else:
-            a_mask = torch.ones_like(a_lat)
+            a_mask = _broadcast_mask_to(ex_a_mask, a_lat, default_fill=1.0)
             a_mask[..., t_s:t_e] = 0.0
 
         nt_cls = type(samples)
@@ -598,11 +626,12 @@ def _apply_source_audio_driven_latent(
 
         new_members = [v_lat, a_lat_aligned]
         mask_members = [v_mask, a_mask_aligned]
-        for extra in members[2:]:
+        for idx_ex, extra in enumerate(members[2:]):
             ex_d = extra.to(device=v_lat.device) if isinstance(extra, torch.Tensor) else extra
             new_members.append(ex_d)
             if isinstance(ex_d, torch.Tensor):
-                mask_members.append(torch.ones_like(ex_d))
+                ex_m = ex_extra_masks[idx_ex] if idx_ex < len(ex_extra_masks) else None
+                mask_members.append(_broadcast_mask_to(ex_m, ex_d, default_fill=1.0))
 
         out_latent = dict(latent_dict)
         out_latent["samples"] = nt_cls(tuple(new_members))
