@@ -45,6 +45,7 @@ const SAMPLER_WIDGET_NAMES = [
 ];
 
 const COMPACT_SAMPLER_KEYS = new Set([
+    "source_audio_driven_ui",
     "aspect_ratio",
     "megapixels",
     "enable_latent_upscale",
@@ -92,6 +93,7 @@ function getDefaultState() {
         bTrim: [0.0, 1.0],
         bridgeSec: 5.0,
         bridgeMode: "ab",
+        sourceAudioDriven: true,
         prompt: "",
         videoAName: "",
         videoBName: "",
@@ -153,6 +155,7 @@ function ensureNodeState(node) {
             : def.bTrim,
         bridgeSec: Math.max(0.1, Number(rawBridge) || 5.0),
         bridgeMode: ["ab", "head_b", "a_extend", "a_loop", "a_retake"].includes(cur.bridgeMode) ? cur.bridgeMode : "ab",
+        sourceAudioDriven: cur.sourceAudioDriven !== undefined ? Boolean(cur.sourceAudioDriven) : true,
         prompt: typeof cur.prompt === "string" ? cur.prompt : "",
         videoAName: typeof cur.videoAName === "string" ? cur.videoAName : "",
         videoBName: typeof cur.videoBName === "string" ? cur.videoBName : "",
@@ -236,6 +239,7 @@ function syncWidgetValue(node, state) {
         bTrim: state.bTrim,
         bridgeSec: state.bridgeSec,
         bridgeMode: state.bridgeMode,
+        sourceAudioDriven: state.sourceAudioDriven !== false,
         prompt: state.prompt,
         videoAName: state.videoAName,
         videoBName: state.videoBName,
@@ -1228,6 +1232,46 @@ function createSamplerSidePanel(node, state, onStateChange, onLayoutChange = nul
         deflicker_strength: "Deflicker Str",
         fps: "FPS",
     };
+
+    {
+        const audRow = document.createElement("div");
+        audRow.style.cssText = `
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            height: 20px;
+            min-height: 20px;
+            font-size: 10px;
+            color: #c8d4e8;
+        `;
+        const audLbl = document.createElement("span");
+        audLbl.textContent = "Src Audio Driven";
+        audLbl.title = "Use trimmed source video audio as Audio-Driven guidance (a_extend / a_retake / head_b) when source audio exists in the generated span.";
+        audLbl.style.cssText = "color:#8fd3ff;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:128px;";
+
+        const audChk = document.createElement("input");
+        audChk.type = "checkbox";
+        audChk.title = audLbl.title;
+        audChk.checked = state.sourceAudioDriven !== false;
+        audChk.style.cssText = "cursor:pointer;accent-color:#5ba4ff;width:14px;height:14px;";
+        audChk.addEventListener("change", () => {
+            state.sourceAudioDriven = audChk.checked;
+            onStateChange();
+        });
+
+        audRow.append(audLbl, audChk);
+        rowsWrap.appendChild(audRow);
+        rowEntries.push({
+            name: "source_audio_driven_ui",
+            row: audRow,
+            w: null,
+            ctrl: audChk,
+            syncExtra: () => {
+                audChk.checked = state.sourceAudioDriven !== false;
+            },
+        });
+    }
 
     for (const name of SAMPLER_WIDGET_NAMES) {
         addRow(labels[name] || name, name);
@@ -4453,6 +4497,13 @@ function createTimelineController(node) {
         } else if (propSaved && ["ab", "head_b", "a_extend", "a_loop", "a_retake"].includes(propSaved.bridgeMode)) {
             st.bridgeMode = propSaved.bridgeMode;
         }
+        if (typeof src.sourceAudioDriven === "boolean") {
+            st.sourceAudioDriven = src.sourceAudioDriven;
+        } else if (propSaved && typeof propSaved.sourceAudioDriven === "boolean") {
+            st.sourceAudioDriven = propSaved.sourceAudioDriven;
+        } else {
+            st.sourceAudioDriven = true;
+        }
         if (typeof src.prompt === "string") st.prompt = src.prompt;
         if (typeof src.videoAName === "string") st.videoAName = src.videoAName;
         if (typeof src.videoBName === "string") st.videoBName = src.videoBName;
@@ -4482,6 +4533,7 @@ function createTimelineController(node) {
         state.bTrim = [...st.bTrim];
         state.bridgeSec = st.bridgeSec;
         state.bridgeMode = st.bridgeMode;
+        state.sourceAudioDriven = st.sourceAudioDriven !== false;
         state.videoAName = st.videoAName;
         state.videoBName = st.videoBName;
         state.videoADuration = st.videoADuration;

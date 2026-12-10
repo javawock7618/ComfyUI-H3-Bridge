@@ -29,9 +29,23 @@ def _file_fingerprint(rel_path: str):
     return (str(rel_path).strip(), 0, 0)
 
 
+def _is_nested_tensor(obj) -> bool:
+    return (
+        obj is not None
+        and not isinstance(obj, torch.Tensor)
+        and hasattr(obj, "unbind")
+        and callable(getattr(obj, "unbind", None))
+    )
+
+
 def _clone_to_cpu(obj):
     if isinstance(obj, torch.Tensor):
         return obj.detach().to("cpu").clone()
+    if _is_nested_tensor(obj):
+        try:
+            return type(obj)(tuple(_clone_to_cpu(t) for t in obj.unbind()))
+        except Exception:
+            return obj
     if isinstance(obj, dict):
         return {k: _clone_to_cpu(v) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -39,6 +53,43 @@ def _clone_to_cpu(obj):
     if isinstance(obj, tuple):
         return tuple(_clone_to_cpu(v) for v in obj)
     return obj
+
+
+def _align_latent_dict_devices(latent_dict: dict) -> dict:
+    """Ensure all NestedTensor members in `samples` and `noise_mask` share the exact same device."""
+    if not isinstance(latent_dict, dict) or "samples" not in latent_dict:
+        return latent_dict
+    samples = latent_dict["samples"]
+    out = dict(latent_dict)
+    tgt_dev = None
+    try:
+        import comfy.model_management as mm
+        tgt_dev = mm.intermediate_device()
+    except Exception:
+        tgt_dev = None
+
+    if _is_nested_tensor(samples):
+        mems = list(samples.unbind())
+        if tgt_dev is None:
+            for t in mems:
+                if isinstance(t, torch.Tensor):
+                    tgt_dev = t.device
+                    break
+        if tgt_dev is not None:
+            out["samples"] = type(samples)(tuple(t.to(device=tgt_dev) if isinstance(t, torch.Tensor) else t for t in mems))
+    elif isinstance(samples, torch.Tensor):
+        if tgt_dev is None:
+            tgt_dev = samples.device
+        else:
+            out["samples"] = samples.to(device=tgt_dev)
+
+    if tgt_dev is not None and "noise_mask" in out and out["noise_mask"] is not None:
+        nm = out["noise_mask"]
+        if _is_nested_tensor(nm):
+            out["noise_mask"] = type(nm)(tuple(t.to(device=tgt_dev) if isinstance(t, torch.Tensor) else t for t in nm.unbind()))
+        elif isinstance(nm, torch.Tensor):
+            out["noise_mask"] = nm.to(device=tgt_dev)
+    return out
 
 
 def _cache_get(key):
@@ -406,6 +457,157 @@ def _concat_audio_with_overlap(aud_first: dict, aud_second: dict, ov_sec: float)
     ov_mix = wf1[..., -ov_samples:] * (1.0 - fade) + wf2[..., :ov_samples] * fade
     out_wf = torch.cat([wf1[..., :-ov_samples], ov_mix, wf2[..., ov_samples:]], dim=-1).contiguous()
     return {"waveform": out_wf, "sample_rate": sr}
+
+
+def _audio_duration_sec(audio: dict) -> float:
+    if not isinstance(audio, dict):
+        return 0.0
+    wf = audio.get("waveform")
+    sr = int(audio.get("sample_rate", 0) or 0)
+    if not isinstance(wf, torch.Tensor) or wf.numel() == 0 or sr <= 0:
+        return 0.0
+    return float(wf.shape[-1]) / float(sr)
+
+
+def _has_real_audio(audio: dict, min_sec: float = 0.05) -> bool:
+    return _audio_duration_sec(audio) >= float(min_sec)
+
+
+def _encode_driven_audio_latent(vae_audio, audio_dict: dict, template_a: torch.Tensor):
+    """
+    Encode source audio dict into an H3 audio latent aligned to `template_a` shape/device/dtype.
+    Tries ComfyUI's registered VAEEncodeAudio / LTXVAudioVAEEncode first, then direct vae_audio.encode.
+    """
+    if vae_audio is None or not _has_real_audio(audio_dict, min_sec=0.02):
+        return None
+
+    clean_aud = _sanitize_audio_dict(audio_dict)
+    z = None
+
+    for cls_name, vae_key in (("VAEEncodeAudio", "vae"), ("LTXVAudioVAEEncode", "audio_vae")):
+        try:
+            res = _call_registered_node(cls_name, audio=clean_aud, **{vae_key: vae_audio})
+            if res is not None and isinstance(res[0], dict) and isinstance(res[0].get("samples"), torch.Tensor):
+                z = res[0]["samples"]
+                break
+        except Exception:
+            z = None
+
+    if z is None and hasattr(vae_audio, "encode"):
+        try:
+            wf = clean_aud["waveform"].to(torch.float32)
+            sr = int(clean_aud.get("sample_rate", 44100))
+            if wf.ndim == 2:
+                wf = wf.unsqueeze(0)
+            target_sr = int(getattr(vae_audio, "audio_sample_rate", sr) or sr)
+            if sr > 0 and target_sr > 0 and sr != target_sr:
+                try:
+                    import torchaudio
+                    wf = torchaudio.functional.resample(wf, sr, target_sr)
+                except Exception:
+                    new_len = max(1, int(round(wf.shape[-1] * float(target_sr) / float(sr))))
+                    wf = torch.nn.functional.interpolate(wf, size=new_len, mode="linear", align_corners=False)
+            try:
+                z = vae_audio.encode(wf[:1].movedim(1, -1))
+            except Exception:
+                z = vae_audio.encode({"waveform": wf[:1], "sample_rate": target_sr})
+        except Exception:
+            z = None
+
+    if not isinstance(z, torch.Tensor) or z.numel() == 0:
+        return None
+
+    if z.ndim == template_a.ndim - 1:
+        z = z.unsqueeze(0)
+    if z.ndim != template_a.ndim:
+        return None
+    if z.shape[0] != template_a.shape[0]:
+        z = z[:1].expand(template_a.shape[0], *([-1] * (z.ndim - 1)))
+    return z.to(device=template_a.device, dtype=template_a.dtype).contiguous()
+
+
+def _apply_source_audio_driven_latent(
+    latent_dict: dict,
+    vae_audio,
+    driven_audio_dict: dict,
+    lock_start_ratio: float = 0.0,
+    lock_end_ratio: float = 1.0,
+    is_pass2: bool = False,
+):
+    """
+    Inject source audio latent into the audio stream of an H3 NestedTensor((video, audio))
+    and attach a full-shape broadcasted `noise_mask`:
+      - Video stream mask is ALWAYS 1.0 (100% free video generation; zero stiffness)
+      - Audio stream mask is 0.0 over [lock_start_ratio, lock_end_ratio] (source-audio locked)
+        and 1.0 outside (H3 continues generating audio seamlessly if clip extends beyond source audio).
+      - In Pass 2, audio mask is 0.0 everywhere to protect clean Pass 1 / source audio.
+    """
+    if not isinstance(latent_dict, dict) or "samples" not in latent_dict or vae_audio is None:
+        return latent_dict, False, None
+
+    samples = latent_dict["samples"]
+    if not _is_nested_tensor(samples):
+        return latent_dict, False, None
+
+    members = list(samples.unbind())
+    if len(members) < 2 or not isinstance(members[0], torch.Tensor) or not isinstance(members[1], torch.Tensor):
+        return latent_dict, False, None
+
+    v_lat = members[0]
+    a_lat = members[1].clone()
+    t_aud = int(a_lat.shape[-1])
+    if t_aud <= 0:
+        return latent_dict, False, None
+
+    s_r = max(0.0, min(1.0, float(lock_start_ratio)))
+    e_r = max(s_r, min(1.0, float(lock_end_ratio)))
+    t_s = max(0, min(t_aud, int(round(t_aud * s_r))))
+    t_e = max(t_s, min(t_aud, int(round(t_aud * e_r))))
+    span = t_e - t_s
+    if span <= 0:
+        return latent_dict, False, None
+
+    z_aud = _encode_driven_audio_latent(vae_audio, driven_audio_dict, a_lat)
+    if z_aud is None:
+        return latent_dict, False, None
+
+    if tuple(z_aud.shape[:-1]) != tuple(a_lat.shape[:-1]):
+        return latent_dict, False, None
+
+    with torch.no_grad():
+        z_t = int(z_aud.shape[-1])
+        if z_t >= span:
+            z_fit = z_aud[..., :span] if s_r <= 1e-4 else z_aud[..., -span:]
+        else:
+            pad_n = span - z_t
+            pad_z = torch.zeros((*z_aud.shape[:-1], pad_n), dtype=z_aud.dtype, device=z_aud.device)
+            z_fit = torch.cat([z_aud, pad_z], dim=-1) if s_r <= 1e-4 else torch.cat([pad_z, z_aud], dim=-1)
+
+        a_lat[..., t_s:t_e] = z_fit
+
+        v_mask = torch.ones_like(v_lat)
+        if is_pass2:
+            a_mask = torch.zeros_like(a_lat)
+        else:
+            a_mask = torch.ones_like(a_lat)
+            a_mask[..., t_s:t_e] = 0.0
+
+        nt_cls = type(samples)
+        a_lat_aligned = a_lat.to(device=v_lat.device)
+        a_mask_aligned = a_mask.to(device=v_lat.device)
+
+        new_members = [v_lat, a_lat_aligned]
+        mask_members = [v_mask, a_mask_aligned]
+        for extra in members[2:]:
+            ex_d = extra.to(device=v_lat.device) if isinstance(extra, torch.Tensor) else extra
+            new_members.append(ex_d)
+            if isinstance(ex_d, torch.Tensor):
+                mask_members.append(torch.ones_like(ex_d))
+
+        out_latent = dict(latent_dict)
+        out_latent["samples"] = nt_cls(tuple(new_members))
+        out_latent["noise_mask"] = nt_cls(tuple(mask_members))
+        return out_latent, True, a_lat_aligned.detach().to("cpu")
 
 
 def _apply_deflicker(frames: torch.Tensor, strength: float = 0.35, optical_flow_model=None) -> torch.Tensor:
@@ -796,6 +998,19 @@ class ComfyUIH3Bridge:
 
         return img_tensor, audio_out
 
+    def _load_full_audio(self, rel_path):
+        full_path = folder_paths.get_annotated_filepath(rel_path) if rel_path and rel_path != "none" else None
+        if not full_path or not os.path.exists(full_path):
+            return None
+        try:
+            import torchaudio
+            waveform, sr = torchaudio.load(full_path)
+            if waveform.numel() > 0 and sr > 0:
+                return {"waveform": waveform.unsqueeze(0).to(torch.float32).contiguous(), "sample_rate": int(sr)}
+        except Exception:
+            pass
+        return None
+
     def _decode_video_latent(self, vae_video, latent):
         res = _call_registered_node("VAEDecode", samples=latent, vae=vae_video)
         if res is not None:
@@ -823,6 +1038,7 @@ class ComfyUIH3Bridge:
         return {"waveform": torch.zeros((1, 1, int(fallback_sr)), dtype=torch.float32), "sample_rate": int(fallback_sr)}
 
     def _sample_latent(self, model, conditioning, latent_image, noise_seed, sampler_name, scheduler, steps, cfg, denoise=1.0):
+        latent_aligned = _align_latent_dict_devices(latent_image)
         noise_res = _call_registered_node("RandomNoise", noise_seed=int(noise_seed))
         guider_res = _call_registered_node("BasicGuider", model=model, conditioning=conditioning)
         sampler_res = _call_registered_node("KSamplerSelect", sampler_name=str(sampler_name))
@@ -835,14 +1051,29 @@ class ComfyUIH3Bridge:
         )
 
         if noise_res and guider_res and sampler_res and sigmas_res:
-            out_res = _call_registered_node(
-                "SamplerCustomAdvanced",
-                noise=noise_res[0],
-                guider=guider_res[0],
-                sampler=sampler_res[0],
-                sigmas=sigmas_res[0],
-                latent_image=latent_image,
-            )
+            try:
+                out_res = _call_registered_node(
+                    "SamplerCustomAdvanced",
+                    noise=noise_res[0],
+                    guider=guider_res[0],
+                    sampler=sampler_res[0],
+                    sigmas=sigmas_res[0],
+                    latent_image=latent_aligned,
+                )
+            except Exception as e:
+                if isinstance(latent_aligned, dict) and "noise_mask" in latent_aligned:
+                    print(f"[ComfyUI-H3-Bridge] SamplerCustomAdvanced with audio noise_mask fallback ({e}); retrying without noise_mask.")
+                    lat_nomask = {k: v for k, v in latent_aligned.items() if k != "noise_mask"}
+                    out_res = _call_registered_node(
+                        "SamplerCustomAdvanced",
+                        noise=noise_res[0],
+                        guider=guider_res[0],
+                        sampler=sampler_res[0],
+                        sigmas=sigmas_res[0],
+                        latent_image=lat_nomask,
+                    )
+                else:
+                    raise
             if out_res is not None:
                 return out_res[0], out_res[1] if (isinstance(out_res, (list, tuple)) and len(out_res) > 1) else out_res[0]
 
@@ -856,13 +1087,13 @@ class ComfyUIH3Bridge:
             scheduler=str(scheduler),
             positive=conditioning,
             negative=[],
-            latent_image=latent_image,
+            latent_image=latent_aligned,
             denoise=float(denoise),
         )
         if ks_res is not None:
             return ks_res[0], ks_res[0]
 
-        return latent_image, latent_image
+        return latent_aligned, latent_aligned
 
     def run_all_in_one(
         self,
@@ -925,6 +1156,8 @@ class ComfyUIH3Bridge:
         if bridge_mode not in ("ab", "head_b", "a_extend", "a_loop", "a_retake"):
             bridge_mode = "ab"
 
+        source_audio_driven = bool(state.get("sourceAudioDriven", True))
+
         has_a = bool(video_a and video_a != "none")
         has_b = bool(video_b and video_b != "none")
         if bridge_mode == "ab" and (not has_a or not has_b):
@@ -955,13 +1188,18 @@ class ComfyUIH3Bridge:
         retake_orig_total_sec = None
         retake_pre_sec = 0.0
         retake_post_sec = 0.0
+        full_src_audio_for_driven = None
 
         if bridge_mode == "head_b":
             video_a_images, video_a_audio = self._empty_image(), self._empty_audio()
             video_b_images, video_b_audio = self._load_video_frames_and_audio(video_b, b_start, b_end)
+            if source_audio_driven and b_start > 0.005:
+                full_src_audio_for_driven = self._load_full_audio(video_b)
         elif bridge_mode in ("a_extend", "a_loop"):
             video_a_images, video_a_audio = self._load_video_frames_and_audio(video_a, a_start, a_end)
             video_b_images, video_b_audio = self._empty_image(), self._empty_audio()
+            if bridge_mode == "a_extend" and source_audio_driven and a_end < 0.995:
+                full_src_audio_for_driven = self._load_full_audio(video_a)
         elif bridge_mode == "a_retake":
             # Video A Retake (strictly interior trim range: leading + retake + trailing):
             # - Before trim [0.0, a_start] = leading segment (pre-retake, must be non-empty)
@@ -1144,7 +1382,9 @@ class ComfyUIH3Bridge:
                 pad_n = offset - guide_end_frames.shape[0]
                 guide_end_frames = torch.cat([guide_end_frames, guide_end_frames[-1:].repeat(pad_n, 1, 1, 1)], dim=0).contiguous()
 
-            # Free full_a_imgs immediately after slicing video_a_images / video_b_images / guides
+            # Preserve full_a_aud for Source Audio Driven before freeing full_a_imgs
+            if source_audio_driven and "full_a_aud" in locals() and _has_real_audio(full_a_aud):
+                full_src_audio_for_driven = full_a_aud
             if "full_a_imgs" in locals():
                 del full_a_imgs
             if "full_a_aud" in locals():
@@ -1170,6 +1410,78 @@ class ComfyUIH3Bridge:
                 guide_end_frames = torch.cat([guide_end_frames, guide_end_frames[-1:].repeat(pad_n, 1, 1, 1)], dim=0).contiguous()
             guide_start_audio = _trim_audio_dict(video_a_audio, max(0.0, a_total_sec - offset_sec), a_total_sec)
             guide_end_audio = _trim_audio_dict(video_b_audio, 0.0, offset_sec)
+
+        # Prepare Source Audio Driven plan for a_extend / a_retake / head_b when source audio exists in the generated span
+        driven_audio_slice = None
+        driven_lock_start = 0.0
+        driven_lock_end = 0.0
+        driven_full_covered = False
+        driven_covered_sec = 0.0
+        driven_missing_head_sec = 0.0
+        driven_win_start_sec = 0.0
+        driven_orig_sec = 0.0
+        gen_dur_sec = float(length) / safe_fps
+
+        if source_audio_driven and _has_real_audio(full_src_audio_for_driven):
+            driven_orig_sec = _audio_duration_sec(full_src_audio_for_driven)
+            if bridge_mode == "a_retake":
+                driven_win_start_sec = max(0.0, retake_pre_sec - offset_sec)
+                avail_win = max(0.0, driven_orig_sec - driven_win_start_sec)
+                if avail_win > 0.05:
+                    driven_covered_sec = min(gen_dur_sec, avail_win)
+                    driven_audio_slice = _trim_audio_dict(
+                        full_src_audio_for_driven,
+                        driven_win_start_sec,
+                        min(driven_orig_sec, driven_win_start_sec + driven_covered_sec),
+                    )
+                    driven_lock_start = 0.0
+                    driven_lock_end = min(1.0, driven_covered_sec / max(1e-4, gen_dur_sec))
+                    driven_full_covered = True
+            elif bridge_mode == "a_extend":
+                cut_pt_sec = a_end * driven_orig_sec
+                avail_after = max(0.0, driven_orig_sec - cut_pt_sec)
+                if avail_after > 0.05:
+                    driven_win_start_sec = max(0.0, cut_pt_sec - offset_sec)
+                    avail_win = max(0.0, driven_orig_sec - driven_win_start_sec)
+                    driven_covered_sec = min(gen_dur_sec, avail_win)
+                    driven_audio_slice = _trim_audio_dict(
+                        full_src_audio_for_driven,
+                        driven_win_start_sec,
+                        min(driven_orig_sec, driven_win_start_sec + driven_covered_sec),
+                    )
+                    driven_lock_start = 0.0
+                    driven_lock_end = min(1.0, driven_covered_sec / max(1e-4, gen_dur_sec))
+                    driven_full_covered = (avail_win >= gen_dur_sec - 0.02)
+            elif bridge_mode == "head_b":
+                cut_pt_sec = b_start * driven_orig_sec
+                avail_before = max(0.0, cut_pt_sec)
+                if avail_before > 0.05:
+                    win_end_sec = min(driven_orig_sec, cut_pt_sec + offset_sec)
+                    raw_win_start = win_end_sec - gen_dur_sec
+                    if raw_win_start >= 0.0:
+                        driven_win_start_sec = raw_win_start
+                        driven_covered_sec = gen_dur_sec
+                        driven_audio_slice = _trim_audio_dict(full_src_audio_for_driven, raw_win_start, win_end_sec)
+                        driven_lock_start = 0.0
+                        driven_lock_end = 1.0
+                        driven_full_covered = True
+                    else:
+                        driven_missing_head_sec = -raw_win_start
+                        driven_win_start_sec = 0.0
+                        driven_covered_sec = max(0.0, win_end_sec)
+                        if driven_covered_sec > 0.05:
+                            driven_audio_slice = _trim_audio_dict(full_src_audio_for_driven, 0.0, win_end_sec)
+                            driven_lock_start = max(0.0, min(0.95, driven_missing_head_sec / max(1e-4, gen_dur_sec)))
+                            driven_lock_end = 1.0
+                            driven_full_covered = False
+
+        use_source_audio_driven = driven_audio_slice is not None
+        if use_source_audio_driven:
+            print(
+                f"[ComfyUI-H3-Bridge] Source Audio Driven active ({bridge_mode}): "
+                f"lock=[{driven_lock_start:.2f}..{driven_lock_end:.2f}], "
+                f"covered={driven_covered_sec:.2f}s/{gen_dur_sec:.2f}s, full={driven_full_covered}"
+            )
 
         state_refs = state.get("refImages") if isinstance(state.get("refImages"), list) else []
 
@@ -1201,6 +1513,9 @@ class ComfyUIH3Bridge:
                 vb_fp,
                 (round(float(b_start), 4), round(float(b_end), 4)) if bridge_mode in ("ab", "head_b") else (0.0, 1.0),
                 refs_fp,
+                bool(use_source_audio_driven),
+                round(float(driven_lock_start), 3) if use_source_audio_driven else 0.0,
+                round(float(driven_lock_end), 3) if use_source_audio_driven else 0.0,
             )
 
         cached_p1 = _cache_get(("p1", cond_cache_key)) if cond_cache_key is not None else None
@@ -1274,6 +1589,18 @@ class ComfyUIH3Bridge:
                     cond = guide_end_out[0]
                     if isinstance(guide_end_out, (list, tuple)) and len(guide_end_out) > 1 and isinstance(guide_end_out[1], dict):
                         latent = guide_end_out[1]
+
+            if use_source_audio_driven:
+                latent, _aud_applied, _ = _apply_source_audio_driven_latent(
+                    latent_dict=latent,
+                    vae_audio=vae_audio,
+                    driven_audio_dict=driven_audio_slice,
+                    lock_start_ratio=driven_lock_start,
+                    lock_end_ratio=driven_lock_end,
+                    is_pass2=False,
+                )
+                if not _aud_applied:
+                    print("[ComfyUI-H3-Bridge] Source Audio Driven: Pass 1 latent injection skipped (incompatible latent/audio VAE).")
 
             if cond_cache_key is not None:
                 _cache_put(("p1", cond_cache_key), (cond, latent))
@@ -1423,6 +1750,16 @@ class ComfyUIH3Bridge:
                                     if isinstance(up_g_end, (list, tuple)) and len(up_g_end) > 1 and isinstance(up_g_end[1], dict):
                                         up_latent = up_g_end[1]
 
+                            if use_source_audio_driven:
+                                up_latent, _, _ = _apply_source_audio_driven_latent(
+                                    latent_dict=up_latent,
+                                    vae_audio=vae_audio,
+                                    driven_audio_dict=driven_audio_slice,
+                                    lock_start_ratio=driven_lock_start,
+                                    lock_end_ratio=driven_lock_end,
+                                    is_pass2=True,
+                                )
+
                             del g_start_up_frames, g_end_up_frames
 
                             up_sampled, _ = self._sample_latent(
@@ -1445,14 +1782,23 @@ class ComfyUIH3Bridge:
 
         _send_h3_progress(unique_id, "VAE decoding...", 0.82)
         sep_final = _call_registered_node("LTXVSeparateAVLatent", av_latent=final_latent)
+        skip_audio_vae_decode = bool(use_source_audio_driven and driven_full_covered and driven_audio_slice is not None)
         if sep_final is not None:
             cut_img = self._decode_video_latent(vae_video, sep_final[0])
-            aud_lat_to_decode = pass1_audio_latent if pass1_audio_latent is not None else sep_final[1]
-            cut_aud = self._decode_audio_latent(vae_audio, aud_lat_to_decode)
+            if skip_audio_vae_decode:
+                cut_aud = _sanitize_audio_dict(driven_audio_slice)
+                print("[ComfyUI-H3-Bridge] Source Audio Driven: bypassed VAEDecodeAudio (lossless raw source audio).")
+            else:
+                aud_lat_to_decode = pass1_audio_latent if pass1_audio_latent is not None else sep_final[1]
+                cut_aud = self._decode_audio_latent(vae_audio, aud_lat_to_decode)
         else:
             cut_img = self._decode_video_latent(vae_video, final_latent)
-            aud_lat_to_decode = pass1_audio_latent if pass1_audio_latent is not None else final_latent
-            cut_aud = self._decode_audio_latent(vae_audio, aud_lat_to_decode)
+            if skip_audio_vae_decode:
+                cut_aud = _sanitize_audio_dict(driven_audio_slice)
+                print("[ComfyUI-H3-Bridge] Source Audio Driven: bypassed VAEDecodeAudio (lossless raw source audio).")
+            else:
+                aud_lat_to_decode = pass1_audio_latent if pass1_audio_latent is not None else final_latent
+                cut_aud = self._decode_audio_latent(vae_audio, aud_lat_to_decode)
         del final_latent, sep_final, pass1_audio_latent
 
         cut_img_out = _resize_image_batch_to(cut_img, out_width, out_height)
@@ -1500,12 +1846,34 @@ class ComfyUIH3Bridge:
             cut_for_combine = cut_img_out[: max(blend_frames + 1, n_cut_raw - trim_guide)] if trim_guide > 0 and n_cut_raw > trim_guide + blend_frames else cut_img_out
             aud_for_combine = _trim_audio_edges(cut_aud, 0.0, trim_guide_sec) if trim_guide > 0 else cut_aud
             combined_img = _assemble_segments_with_overlap([cut_for_combine, vb_src_for_combine], out_width, out_height, blend_frames)
-            combined_aud = _concat_audio_with_overlap(aud_for_combine, video_b_audio, blend_sec)
+            if use_source_audio_driven and _has_real_audio(full_src_audio_for_driven):
+                b_end_sec = b_end * driven_orig_sec
+                if driven_full_covered:
+                    combined_aud = _sanitize_audio_dict(_trim_audio_dict(full_src_audio_for_driven, driven_win_start_sec, b_end_sec))
+                else:
+                    xf = min(0.04, driven_missing_head_sec * 0.5, driven_covered_sec * 0.5)
+                    gen_head = _trim_audio_dict(cut_aud, 0.0, driven_missing_head_sec + xf)
+                    src_body = _sanitize_audio_dict(_trim_audio_dict(full_src_audio_for_driven, 0.0, b_end_sec))
+                    combined_aud = _concat_audio_with_overlap(gen_head, src_body, xf)
+            else:
+                combined_aud = _concat_audio_with_overlap(aud_for_combine, video_b_audio, blend_sec)
         elif bridge_mode == "a_extend":
             cut_for_combine = cut_img_out[trim_guide:] if trim_guide > 0 and n_cut_raw > trim_guide + blend_frames else cut_img_out
             aud_for_combine = _trim_audio_edges(cut_aud, trim_guide_sec, 0.0) if trim_guide > 0 else cut_aud
             combined_img = _assemble_segments_with_overlap([va_src_for_combine, cut_for_combine], out_width, out_height, blend_frames)
-            combined_aud = _concat_audio_with_overlap(video_a_audio, aud_for_combine, blend_sec)
+            if use_source_audio_driven and _has_real_audio(full_src_audio_for_driven):
+                a_start_sec = a_start * driven_orig_sec
+                ext_after_sec = float(max(0, n_cut_raw - offset)) / safe_fps
+                target_end_sec = a_end * driven_orig_sec + ext_after_sec
+                if target_end_sec <= driven_orig_sec + 0.02:
+                    combined_aud = _sanitize_audio_dict(_trim_audio_dict(full_src_audio_for_driven, a_start_sec, min(driven_orig_sec, target_end_sec)))
+                else:
+                    xf = min(0.04, driven_covered_sec * 0.5, max(0.0, gen_dur_sec - driven_covered_sec) * 0.5)
+                    src_body = _sanitize_audio_dict(_trim_audio_dict(full_src_audio_for_driven, a_start_sec, driven_orig_sec))
+                    gen_tail = _trim_audio_dict(cut_aud, max(0.0, driven_covered_sec - xf), gen_dur_sec)
+                    combined_aud = _concat_audio_with_overlap(src_body, gen_tail, xf)
+            else:
+                combined_aud = _concat_audio_with_overlap(video_a_audio, aud_for_combine, blend_sec)
         elif bridge_mode == "a_loop":
             # Trim leading redundant guide (`trim_guide`) and full trailing loop overlap (`offset`)
             end_idx = max(trim_guide + 1, n_cut_raw - offset) if n_cut_raw > offset + trim_guide else max(1, n_cut_raw - offset)
@@ -1547,8 +1915,11 @@ class ComfyUIH3Bridge:
                 out_height,
                 eff_blend,
             )
-            aud_a_cut = _concat_audio_with_overlap(video_a_audio, aud_for_combine, eff_blend_sec)
-            combined_aud = _concat_audio_with_overlap(aud_a_cut, video_b_audio, eff_blend_sec)
+            if bridge_mode == "a_retake" and use_source_audio_driven and _has_real_audio(full_src_audio_for_driven):
+                combined_aud = _sanitize_audio_dict(full_src_audio_for_driven)
+            else:
+                aud_a_cut = _concat_audio_with_overlap(video_a_audio, aud_for_combine, eff_blend_sec)
+                combined_aud = _concat_audio_with_overlap(aud_a_cut, video_b_audio, eff_blend_sec)
 
         # Release source video tensors immediately after preallocated assembly
         del video_a_images, video_b_images, va_src_for_combine, vb_src_for_combine

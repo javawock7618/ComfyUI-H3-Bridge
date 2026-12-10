@@ -10,6 +10,17 @@ Compatible with both **Nodes 1.0** and **Nodes 2.0 (Frontend 1.61+)**.
 
 ---
 
+## What's New in v0.2.3
+
+- **Source Audio Driven (`Src Audio Driven`, Default ON)**:
+  - Automatically reuses remaining source video audio to drive MiniMax-H3 audio-synchronized video generation whenever source audio exists in the generated span:
+    - **`a_extend`**: Uses trimmed tail audio after `a_end`. If the extension exceeds the remaining source audio, locks the covered portion and seamlessly lets H3 generate the continuation tail (hybrid mode).
+    - **`a_retake`**: Drives the interior retake span with the original audio and preserves 100% lossless original Video A audio in `combined_audio`.
+    - **`head_b`**: Uses trimmed leading audio before `b_start` (with seamless hybrid head generation if the head cut is longer than the available source audio).
+  - Keeps the video `noise_mask` at `1.0` (unrestricted video motion) while locking only the covered audio latent tokens (`0.0`).
+  - Bypasses `VAEDecodeAudio` for lossless raw audio passthrough whenever the source audio covers 100% of the generated span.
+  - Added a **`Src Audio Driven`** toggle at the top of the right-hand Sampler panel (saved in `timeline_state`, preserving full backward compatibility with existing workflows).
+
 ## What's New in v0.2.2
 
 - **Exact Source Aspect-Ratio & Isotropic 1/2 Pass 1 → Pass 2 Alignment**:
