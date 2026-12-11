@@ -2654,13 +2654,58 @@ function createTimelineController(node) {
         transportBar.style.cssText = `
             display: flex;
             align-items: center;
-            gap: 5px;
+            gap: 4px;
             padding: 4px 6px;
             background: #12161e;
             border-top: 1px solid #283040;
             z-index: 6;
             flex-shrink: 0;
         `;
+
+        const stepBtnCss = `
+            width: 21px;
+            height: 20px;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: #232b3a;
+            color: #e6ecf5;
+            border: 1px solid #384359;
+            border-radius: 3px;
+            font-weight: 700;
+            font-size: 9px;
+            cursor: pointer;
+            flex-shrink: 0;
+        `;
+
+        const markBtnCss = `
+            height: 20px;
+            padding: 0 4px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: #1b2434;
+            color: ${accentColor};
+            border: 1px solid #384966;
+            border-radius: 3px;
+            font-weight: 800;
+            font-size: 8.5px;
+            cursor: pointer;
+            flex-shrink: 0;
+        `;
+
+        const markInBtn = document.createElement("button");
+        markInBtn.type = "button";
+        markInBtn.title = "Set trim start (IN) to current frame";
+        markInBtn.textContent = "[IN";
+        markInBtn.style.cssText = markBtnCss;
+
+        const stepBackBtn = document.createElement("button");
+        stepBackBtn.type = "button";
+        stepBackBtn.title = "Previous frame (-1f / Shift+Click: -5f)";
+        stepBackBtn.textContent = "◀|";
+        stepBackBtn.style.cssText = stepBtnCss;
 
         const playBtn = document.createElement("button");
         playBtn.type = "button";
@@ -2682,6 +2727,23 @@ function createTimelineController(node) {
             cursor: pointer;
             flex-shrink: 0;
         `;
+
+        const stepFwdBtn = document.createElement("button");
+        stepFwdBtn.type = "button";
+        stepFwdBtn.title = "Next frame (+1f / Shift+Click: +5f)";
+        stepFwdBtn.textContent = "|▶";
+        stepFwdBtn.style.cssText = stepBtnCss;
+
+        const markOutBtn = document.createElement("button");
+        markOutBtn.type = "button";
+        markOutBtn.title = "Set trim end (OUT) to current frame";
+        markOutBtn.textContent = "OUT]";
+        markOutBtn.style.cssText = markBtnCss;
+
+        for (const sb of [markInBtn, stepBackBtn, playBtn, stepFwdBtn, markOutBtn]) {
+            sb.addEventListener("pointerdown", (e) => e.stopPropagation());
+            sb.addEventListener("mousedown", (e) => e.stopPropagation());
+        }
 
         const seekBar = document.createElement("input");
         seekBar.type = "range";
@@ -2742,7 +2804,7 @@ function createTimelineController(node) {
             flex-shrink: 0;
         `;
 
-        transportBar.append(playBtn, seekBar, timeReadout, muteBtn, volumeBar);
+        transportBar.append(markInBtn, stepBackBtn, playBtn, stepFwdBtn, markOutBtn, seekBar, timeReadout, muteBtn, volumeBar);
         slot.append(header, mediaBodyWrap, transportBar);
 
         let activeDrag = null;
@@ -2754,11 +2816,18 @@ function createTimelineController(node) {
             return slotKey === "a" ? state.videoADuration : state.videoBDuration;
         }
 
+        function getSlotFps() {
+            const fpsW = node.widgets?.find((w) => w.name === "fps");
+            return Math.max(1, Number(fpsW?.value ?? 24) || 24);
+        }
+
         function seekVideoToRatio(ratio) {
             const clampedRatio = clamp(ratio, 0, 1);
             const dur = Math.max(0.01, getDuration());
+            const curSec = clampedRatio * dur;
+            const curF = Math.round(curSec * getSlotFps());
             seekBar.value = String(Math.round(clampedRatio * 1000));
-            timeReadout.textContent = `${formatTime(clampedRatio * dur)} / ${formatTime(dur)}`;
+            timeReadout.textContent = `${formatTime(curSec)} (#${curF})`;
             if (videoEl.src && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
                 const targetSec = clampedRatio * videoEl.duration;
                 try {
@@ -2777,8 +2846,10 @@ function createTimelineController(node) {
             const dur = Math.max(0.01, getDuration());
             const cur = clamp(videoEl.currentTime || 0, 0, dur);
             const ratio = cur / dur;
+            const curF = Math.round(cur * getSlotFps());
             seekBar.value = String(Math.round(ratio * 1000));
-            timeReadout.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
+            timeReadout.textContent = `${formatTime(cur)} (#${curF})`;
+            timeReadout.title = `${formatTime(cur)} / ${formatTime(dur)} (Frame #${curF})`;
             playBtn.textContent = videoEl.paused ? "▶" : "❚❚";
         }
 
@@ -2903,6 +2974,57 @@ function createTimelineController(node) {
                 videoEl.pause();
             }
             syncPlayheadUI();
+        });
+
+        function stepSlotFrame(deltaFrames) {
+            if (!videoEl.src || isSlotLocked) return;
+            const dur = getDuration();
+            if (!Number.isFinite(dur) || dur <= 0) return;
+            if (!videoEl.paused) {
+                videoEl.pause();
+            }
+            const fpsW = node.widgets?.find((w) => w.name === "fps");
+            const fps = Math.max(1, Number(fpsW?.value ?? 24) || 24);
+            const maxF = Math.max(0, Math.round(dur * fps));
+            const curF = Math.round((videoEl.currentTime || 0) * fps);
+            const nextF = clamp(curF + deltaFrames, 0, maxF);
+            const nextT = nextF <= 0 ? 0 : clamp(nextF / fps + 1e-4, 0, dur);
+            videoEl.currentTime = nextT;
+            syncPlayheadUI();
+        }
+
+        stepBackBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            stepSlotFrame(e.shiftKey ? -5 : -1);
+        });
+
+        stepFwdBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            stepSlotFrame(e.shiftKey ? 5 : 1);
+        });
+
+        markInBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (!videoEl.src || isSlotLocked) return;
+            const dur = getDuration();
+            if (!Number.isFinite(dur) || dur <= 0) return;
+            const trimArr = slotKey === "a" ? state.aTrim : state.bTrim;
+            const minGap = Math.max(0.01, Math.min(0.05, 1 / Math.max(1, Math.round(dur * getSlotFps()))));
+            const frac = clamp((videoEl.currentTime || 0) / dur, 0, 1);
+            trimArr[0] = clamp(frac, 0, Math.min(0.95, Math.max(0, trimArr[1] - minGap)));
+            updateUI();
+        });
+
+        markOutBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (!videoEl.src || isSlotLocked) return;
+            const dur = getDuration();
+            if (!Number.isFinite(dur) || dur <= 0) return;
+            const trimArr = slotKey === "a" ? state.aTrim : state.bTrim;
+            const minGap = Math.max(0.01, Math.min(0.05, 1 / Math.max(1, Math.round(dur * getSlotFps()))));
+            const frac = clamp((videoEl.currentTime || 0) / dur, 0, 1);
+            trimArr[1] = clamp(frac, Math.max(0.05, Math.min(1, trimArr[0] + minGap)), 1);
+            updateUI();
         });
 
         seekBar.addEventListener("input", () => {
@@ -3431,7 +3553,11 @@ function createTimelineController(node) {
             slot.style.opacity = locked ? "0.42" : "1";
             slot.style.filter = locked ? "grayscale(100%)" : "none";
             folderBtn.disabled = locked;
+            markInBtn.disabled = locked;
+            stepBackBtn.disabled = locked;
             playBtn.disabled = locked;
+            stepFwdBtn.disabled = locked;
+            markOutBtn.disabled = locked;
             seekBar.disabled = locked;
             muteBtn.disabled = locked;
             volumeBar.disabled = locked;
