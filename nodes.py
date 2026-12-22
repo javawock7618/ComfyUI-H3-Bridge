@@ -186,15 +186,28 @@ def _has_existing_context_windows(model) -> bool:
     return False
 
 
-def _apply_pass2_auto_context_windows(model, total_frames: int, up_w: int, up_h: int):
-    """Automatically apply ComfyUI native Context Windows during high-res Pass 2 on <=25GB VRAM GPUs
-    (including 16GB and 24GB RTX 3090/4090) when no upstream context window / CCW wrapper is attached.
-    Prevents VRAM from spilling into slow shared system memory during Latent Upscale."""
-    if _has_existing_context_windows(model):
-        return model
+def _strip_minimax_refs(cond_list):
+    """Return a shallow copy of CONDITIONING with 'minimax_refs' removed for fast, low-VRAM Pass 2."""
+    if not isinstance(cond_list, (list, tuple)):
+        return cond_list
+    out = []
+    for item in cond_list:
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], dict):
+            new_d = {k: v for k, v in item[1].items() if k != "minimax_refs"}
+            out.append([item[0], new_d])
+        else:
+            out.append(item)
+    return out
+
+
+def _calc_pass2_ccw_window(model, total_frames: int, up_w: int, up_h: int):
+    """Return (win_frames, ov_frames, vram_gb) for Pass 2 sequential chained-ccw on <=25GB GPUs,
+    or (0, 0, vram_gb) when single-pass fits comfortably in dedicated VRAM."""
     vram_gb = _get_total_vram_gb()
+    if _has_existing_context_windows(model):
+        return 0, 0, vram_gb
     if vram_gb <= 0.0 or vram_gb > 25.0:
-        return model
+        return 0, 0, vram_gb
     mp = (float(up_w) * float(up_h)) / 1_000_000.0
     if vram_gb <= 18.0:
         if mp >= 1.80:
@@ -202,60 +215,17 @@ def _apply_pass2_auto_context_windows(model, total_frames: int, up_w: int, up_h:
         elif mp >= 1.20:
             win_frames, ov_frames = 90, 22
         else:
-            return model
+            return 0, 0, vram_gb
     else:
-        # 24GB class (e.g. RTX 3090 / 4090)
         if mp >= 1.80:
             win_frames, ov_frames = 90, 22
         elif mp >= 1.20:
             win_frames, ov_frames = 107, 22
         else:
-            return model
+            return 0, 0, vram_gb
     if int(total_frames) <= win_frames:
-        return model
-    try:
-        from comfy import context_windows as cw
-        k_w = max(1, (win_frames - 5) // 17)
-        k_ov = max(0, (ov_frames - 5) // 17)
-        ctx_len_lat = 5 * k_w + 2
-        ctx_ov_lat = min(5 * k_ov + 2, max(2, ctx_len_lat - 5))
-        m = model.clone()
-        schedule = cw.get_matching_context_schedule(cw.ContextSchedules.STATIC_STANDARD)
-        fuse = cw.get_matching_fuse_method("pyramid")
-        handler_kwargs = {
-            "context_schedule": schedule,
-            "fuse_method": fuse,
-            "context_length": ctx_len_lat,
-            "context_overlap": ctx_ov_lat,
-            "context_stride": 1,
-            "closed_loop": False,
-            "dim": 2,
-            "freenoise": True,
-        }
-        try:
-            sig = inspect.signature(cw.IndexListContextHandler.__init__)
-            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-            for k, v in (
-                ("cond_retain_index_list", []),
-                ("split_conds_to_windows", False),
-                ("latent_retain_index_list", []),
-                ("causal_window_fix", False),
-            ):
-                if has_varkw or k in sig.parameters:
-                    handler_kwargs[k] = v
-        except Exception:
-            pass
-        m.model_options["context_handler"] = cw.IndexListContextHandler(**handler_kwargs)
-        cw.create_prepare_sampling_wrapper(m)
-        cw.create_sampler_sample_wrapper(m)
-        print(
-            f"[ComfyUI-H3-Bridge] Pass 2 VRAM guard ({vram_gb:.1f}GB): enabled native Context Windows "
-            f"(len={win_frames}f/{ctx_len_lat}lat, ov={ov_frames}f/{ctx_ov_lat}lat) for {up_w}x{up_h} ({total_frames}f)"
-        )
-        return m
-    except Exception as e:
-        print(f"[ComfyUI-H3-Bridge] Pass 2 auto Context Windows skipped: {e}")
-        return model
+        return 0, 0, vram_gb
+    return win_frames, ov_frames, vram_gb
 
 
 def _sanitize_audio_dict(audio_dict: dict) -> dict:
@@ -1293,6 +1263,163 @@ class ComfyUIH3Bridge:
 
         return latent_aligned, latent_aligned
 
+    def _sample_pass2_chained_ccw(
+        self,
+        model,
+        conditioning,
+        latent_image: dict,
+        noise_seed: int,
+        sampler_name: str,
+        scheduler: str,
+        steps: int,
+        cfg: float,
+        denoise: float,
+        win_frames: int,
+        ov_frames: int,
+        unique_id=None,
+    ):
+        """Sequential Chained Context Windows (chained-ccw) for Bridge Pass 2 Latent Upscale.
+        Matches ComfyUI-H3-Context-Chain: processes 1 window at a time with CPU-offloaded assembly
+        and preserves existing MiniMaxH3AddGuide + Source Audio Driven noise_mask slices."""
+        raw_samples = latent_image["samples"]
+        is_av = _is_nested_tensor(raw_samples)
+        if is_av:
+            full_v, full_a = raw_samples.unbind()
+        else:
+            full_v, full_a = raw_samples, None
+
+        if not isinstance(full_v, torch.Tensor) or full_v.ndim != 5:
+            return self._sample_latent(model, conditioning, latent_image, noise_seed, sampler_name, scheduler, steps, cfg, denoise=denoise)
+
+        total_lat = int(full_v.shape[2])
+        total_aud = int(full_a.shape[-1]) if isinstance(full_a, torch.Tensor) else 0
+        k_w = max(1, (int(win_frames) - 5) // 17)
+        k_ov = max(0, (int(ov_frames) - 5) // 17)
+        ctx_len_lat = 5 * k_w + 2
+        ctx_ov_lat = max(0, min(5 * k_ov + 2, ctx_len_lat - 5))
+
+        if total_lat <= ctx_len_lat:
+            return self._sample_latent(model, conditioning, latent_image, noise_seed, sampler_name, scheduler, steps, cfg, denoise=denoise)
+
+        delta = max(1, ctx_len_lat - ctx_ov_lat)
+        windows = []
+        for s_idx in range(0, total_lat, delta):
+            e_idx = s_idx + ctx_len_lat
+            if e_idx >= total_lat:
+                final_s = max(0, s_idx - (e_idx - total_lat))
+                windows.append((final_s, min(total_lat, final_s + ctx_len_lat)))
+                break
+            windows.append((s_idx, e_idx))
+
+        num_windows = len(windows)
+        print(
+            f"[ComfyUI-H3-Bridge] Pass 2 Chained CCW: {num_windows} windows "
+            f"(total={total_lat}lat, win={win_frames}f/{ctx_len_lat}lat, ov={ov_frames}f/{ctx_ov_lat}lat)"
+        )
+
+        in_nm = latent_image.get("noise_mask")
+        in_v_mask = None
+        if in_nm is not None:
+            if _is_nested_tensor(in_nm):
+                nm_mems = list(in_nm.unbind())
+                in_v_mask = nm_mems[0] if len(nm_mems) >= 1 else None
+            elif isinstance(in_nm, torch.Tensor):
+                in_v_mask = in_nm
+
+        out_v = full_v.detach().to("cpu", copy=True)
+        out_a = full_a.detach().to("cpu", copy=True) if isinstance(full_a, torch.Tensor) else None
+        try:
+            import comfy.model_management as mm
+            dev = mm.intermediate_device()
+        except Exception:
+            dev = full_v.device
+
+        nt_cls = type(raw_samples) if is_av else None
+        prev_e_lat = 0
+
+        for wi, (s_lat, e_lat) in enumerate(windows):
+            try:
+                import comfy.model_management as mm
+                mm.throw_exception_if_processing_interrupted()
+            except ImportError:
+                pass
+            _send_h3_progress(unique_id, f"Upscaling CCW W{wi + 1}/{num_windows}...", 0.67 + 0.13 * (wi / float(max(1, num_windows))))
+
+            s_frame = (s_lat // 5) * 17
+            e_frame = max(0, (e_lat - 2) // 5) * 17 + 5
+            if is_av and total_aud > 0:
+                s_aud = min(total_aud, max(0, int(round(s_frame * 40.0 / 24.0))))
+                e_aud = total_aud if e_lat >= total_lat else min(total_aud, max(s_aud + 1, int(round(e_frame * 40.0 / 24.0))))
+            else:
+                s_aud, e_aud = 0, 0
+
+            win_v = full_v[:, :, s_lat:e_lat].detach().to(dev, copy=True)
+            win_a = full_a[:, :, :, s_aud:e_aud].detach().to(dev, copy=True) if (is_av and isinstance(full_a, torch.Tensor)) else None
+
+            ov_lat = max(0, prev_e_lat - s_lat) if wi > 0 else 0
+            if wi > 0 and ov_lat > 0:
+                win_v[:, :, :ov_lat] = out_v[:, :, s_lat:prev_e_lat].to(device=dev, dtype=win_v.dtype)
+
+            win_nm = None
+            if (wi > 0 and ov_lat > 0) or (in_v_mask is not None):
+                if isinstance(in_v_mask, torch.Tensor) and in_v_mask.ndim >= 3 and in_v_mask.shape[2] >= e_lat:
+                    v_m = in_v_mask[:, :, s_lat:e_lat].detach().to(device=dev, dtype=win_v.dtype, copy=True)
+                    if tuple(v_m.shape) != tuple(win_v.shape):
+                        v_m = torch.broadcast_to(v_m, win_v.shape).contiguous().clone()
+                else:
+                    v_m = torch.ones_like(win_v)
+                if wi > 0 and ov_lat > 0:
+                    v_m[:, :, :ov_lat] = 0.0
+                if is_av and win_a is not None and nt_cls is not None:
+                    a_m = torch.zeros_like(win_a)
+                    win_nm = nt_cls((v_m, a_m))
+                else:
+                    win_nm = v_m
+
+            win_lat = {"samples": nt_cls((win_v, win_a)) if (is_av and win_a is not None and nt_cls is not None) else win_v}
+            if win_nm is not None:
+                win_lat["noise_mask"] = win_nm
+
+            res_lat, _ = self._sample_latent(
+                model=model,
+                conditioning=conditioning,
+                latent_image=win_lat,
+                noise_seed=int(noise_seed) + wi,
+                sampler_name=sampler_name,
+                scheduler=scheduler,
+                steps=steps,
+                cfg=cfg,
+                denoise=denoise,
+            )
+            res_s = res_lat["samples"]
+            res_v = res_s.unbind()[0] if _is_nested_tensor(res_s) else res_s
+            res_v_cpu = res_v.detach().to("cpu")
+
+            if wi == 0:
+                v_len = min(e_lat - s_lat, int(res_v_cpu.shape[2]))
+                if v_len > 0:
+                    out_v[:, :, s_lat : s_lat + v_len] = res_v_cpu[:, :, :v_len]
+            else:
+                v_new = min(e_lat - prev_e_lat, max(0, int(res_v_cpu.shape[2]) - ov_lat))
+                if v_new > 0:
+                    out_v[:, :, prev_e_lat : prev_e_lat + v_new] = res_v_cpu[:, :, ov_lat : ov_lat + v_new]
+
+            prev_e_lat = e_lat
+            del res_lat, res_s, res_v, res_v_cpu, win_lat, win_v, win_a, win_nm
+            try:
+                import comfy.model_management as mm
+                d_gpu = mm.get_torch_device()
+                if getattr(d_gpu, "type", "") == "cuda" and mm.get_free_memory(d_gpu) < int(2.5 * (1024 ** 3)):
+                    mm.soft_empty_cache()
+            except Exception:
+                pass
+
+        out_samples = nt_cls((out_v, out_a)) if (is_av and out_a is not None and nt_cls is not None) else out_v
+        out_dict = dict(latent_image)
+        out_dict["samples"] = out_samples
+        out_dict.pop("noise_mask", None)
+        return out_dict, out_dict
+
     def run_all_in_one(
         self,
         model,
@@ -1716,8 +1843,7 @@ class ComfyUIH3Bridge:
                 round(float(driven_lock_end), 3) if use_source_audio_driven else 0.0,
             )
 
-        cached_p1 = _cache_get(("p1", cond_cache_key)) if cond_cache_key is not None else None
-        cached_p2_ref = _cache_get(("p2_ref", cond_cache_key, up_w, up_h)) if (will_upscale and cond_cache_key is not None) else None
+        cached_p1 = _cache_get(("p1_v2", cond_cache_key)) if cond_cache_key is not None else None
 
         def _resolve_refs_for_size(target_w: int, target_h: int, log_auto: bool = False):
             user_slots = [
@@ -1729,9 +1855,10 @@ class ComfyUIH3Bridge:
             return [img for img in user_slots if img is not None]
 
         resolved_refs = None
+        up_ref_cond_pre = None
         if cached_p1 is not None:
-            cond, latent = cached_p1
-            print("[ComfyUI-H3-Bridge] Pass 1 conditioning/guide cache hit (skipped CLIP + guide encode).")
+            cond, latent, up_ref_cond_pre = cached_p1
+            print("[ComfyUI-H3-Bridge] Pass 1 & Pass 2 conditioning cache hit (skipped CLIP + guide encode).")
         else:
             ref2v_base = {
                 "clip": clip,
@@ -1755,6 +1882,10 @@ class ComfyUIH3Bridge:
                 latent = {
                     "samples": torch.zeros((1, 16, max(1, (length - 1) // 4 + 1), height // 8, width // 8), dtype=torch.float32)
                 }
+
+            # Reuse pre-guide conditioning with minimax_refs stripped for Pass 2 (matches Context-Chain strip_refs_pass2=True)
+            if will_upscale:
+                up_ref_cond_pre = _clone_to_cpu(_strip_minimax_refs(cond))
 
             if bridge_mode != "head_b":
                 guide_start_out = _call_registered_node(
@@ -1801,36 +1932,7 @@ class ComfyUIH3Bridge:
                     print("[ComfyUI-H3-Bridge] Source Audio Driven: Pass 1 latent injection skipped (incompatible latent/audio VAE).")
 
             if cond_cache_key is not None:
-                _cache_put(("p1", cond_cache_key), (cond, latent))
-
-        # Pre-compute Pass 2 reference conditioning while CLIP is still warm in VRAM (avoids CLIP reload between Pass 1 & Pass 2)
-        up_ref_cond_pre = None
-        if will_upscale:
-            if cached_p2_ref is not None:
-                up_ref_cond_pre = cached_p2_ref
-                print("[ComfyUI-H3-Bridge] Pass 2 reference conditioning cache hit.")
-            else:
-                up_ref_base = {
-                    "clip": clip,
-                    "vae": vae_video,
-                    "audio_vae": vae_audio,
-                    "prompt": str(resolved_prompt or ""),
-                    "width": up_w,
-                    "height": up_h,
-                    "length": int(length),
-                    "ref_image_size": str(ref_image_size),
-                }
-                if resolved_refs is None:
-                    resolved_refs = _resolve_refs_for_size(up_w, up_h, log_auto=False)
-                resized_p2_refs = [_resize_image_batch_to(img, up_w, up_h) for img in resolved_refs]
-
-                up_ref_out = _call_minimax_ref2v(up_ref_base, resized_p2_refs)
-                del resized_p2_refs
-                if up_ref_out is not None:
-                    up_ref_cond_pre = _clone_to_cpu(up_ref_out[0])
-                    del up_ref_out
-                    if cond_cache_key is not None:
-                        _cache_put(("p2_ref", cond_cache_key, up_w, up_h), up_ref_cond_pre)
+                _cache_put(("p1_v2", cond_cache_key), (cond, latent, up_ref_cond_pre))
 
         # Free Pass 1 intermediate video tensors before sampling to reduce peak RAM/VRAM
         del guide_start_frames, guide_end_frames, resolved_refs
@@ -1891,31 +1993,41 @@ class ComfyUIH3Bridge:
                             final_latent = None
                             _soft_free_vram()
 
-                            # Slice ONLY the needed guide frames BEFORE resizing to (up_w, up_h) (eliminates full-clip double resize)
+                            # Lightweight 5-frame boundary guide in Pass 2 (matches the 5f S-curve combine seam;
+                            # cuts high-res guide VAE encoding & 3D attention tokens by 4.4x-11x vs full offset)
+                            p2_guide_len = max(1, min(int(offset), 5))
+                            p2_guide_sec = float(p2_guide_len) / safe_fps
                             g_start_up_frames = None
                             g_end_up_frames = None
                             n_va = int(video_a_images.shape[0]) if isinstance(video_a_images, torch.Tensor) else 0
                             n_vb = int(video_b_images.shape[0]) if isinstance(video_b_images, torch.Tensor) else 0
 
                             if bridge_mode != "head_b":
-                                raw_start = video_a_images[max(0, n_va - offset) : n_va] if n_va > 0 else video_a_images
+                                raw_start = video_a_images[max(0, n_va - p2_guide_len) : n_va] if n_va > 0 else video_a_images
                                 g_start_up_frames = _resize_image_batch_to(raw_start, up_w, up_h)
-                                if g_start_up_frames.shape[0] < offset and g_start_up_frames.shape[0] > 0:
-                                    pad_n = offset - g_start_up_frames.shape[0]
+                                if g_start_up_frames.shape[0] < p2_guide_len and g_start_up_frames.shape[0] > 0:
+                                    pad_n = p2_guide_len - g_start_up_frames.shape[0]
                                     g_start_up_frames = torch.cat([g_start_up_frames[:1].repeat(pad_n, 1, 1, 1), g_start_up_frames], dim=0).contiguous()
 
                             if bridge_mode == "a_loop":
-                                raw_end = video_a_images[0 : max(1, min(n_va, offset))] if n_va > 0 else video_a_images
+                                raw_end = video_a_images[0 : max(1, min(n_va, p2_guide_len))] if n_va > 0 else video_a_images
                                 g_end_up_frames = _resize_image_batch_to(raw_end, up_w, up_h)
-                                if g_end_up_frames.shape[0] < offset and n_va > 0:
-                                    pad_n = offset - g_end_up_frames.shape[0]
+                                if g_end_up_frames.shape[0] < p2_guide_len and n_va > 0:
+                                    pad_n = p2_guide_len - g_end_up_frames.shape[0]
                                     g_end_up_frames = torch.cat([g_end_up_frames, g_end_up_frames[-1:].repeat(pad_n, 1, 1, 1)], dim=0).contiguous()
                             elif bridge_mode != "a_extend":
-                                raw_end = video_b_images[0 : max(1, min(n_vb, offset))] if n_vb > 0 else video_b_images
+                                raw_end = video_b_images[0 : max(1, min(n_vb, p2_guide_len))] if n_vb > 0 else video_b_images
                                 g_end_up_frames = _resize_image_batch_to(raw_end, up_w, up_h)
-                                if g_end_up_frames.shape[0] < offset and g_end_up_frames.shape[0] > 0:
-                                    pad_n = offset - g_end_up_frames.shape[0]
+                                if g_end_up_frames.shape[0] < p2_guide_len and g_end_up_frames.shape[0] > 0:
+                                    pad_n = p2_guide_len - g_end_up_frames.shape[0]
                                     g_end_up_frames = torch.cat([g_end_up_frames, g_end_up_frames[-1:].repeat(pad_n, 1, 1, 1)], dim=0).contiguous()
+
+                            p2_start_aud = _trim_audio_dict(video_a_audio, max(0.0, a_total_sec - p2_guide_sec), a_total_sec) if bridge_mode != "head_b" else None
+                            p2_end_aud = (
+                                _trim_audio_dict(video_a_audio, 0.0, p2_guide_sec)
+                                if bridge_mode == "a_loop"
+                                else (_trim_audio_dict(video_b_audio, 0.0, p2_guide_sec) if bridge_mode != "a_extend" else None)
+                            )
 
                             if bridge_mode != "head_b":
                                 up_g_start = _call_registered_node(
@@ -1925,7 +2037,7 @@ class ComfyUIH3Bridge:
                                     vae=vae_video,
                                     audio_vae=vae_audio,
                                     image=g_start_up_frames,
-                                    audio=guide_start_audio,
+                                    audio=p2_start_aud,
                                     frame_idx=0,
                                 )
                                 if up_g_start is not None:
@@ -1941,8 +2053,8 @@ class ComfyUIH3Bridge:
                                     vae=vae_video,
                                     audio_vae=vae_audio,
                                     image=g_end_up_frames,
-                                    audio=guide_end_audio,
-                                    frame_idx=-int(offset),
+                                    audio=p2_end_aud,
+                                    frame_idx=-int(p2_guide_len),
                                 )
                                 if up_g_end is not None:
                                     up_cond = up_g_end[0]
@@ -1959,14 +2071,36 @@ class ComfyUIH3Bridge:
                                     is_pass2=True,
                                 )
 
-                            del g_start_up_frames, g_end_up_frames
+                            del g_start_up_frames, g_end_up_frames, p2_start_aud, p2_end_aud
                             gc.collect()
                             _soft_free_vram()
 
-                            p2_model = _apply_pass2_auto_context_windows(model, int(length), up_w, up_h)
-                            try:
+                            p2_win_f, p2_ov_f, p2_vram_gb = _calc_pass2_ccw_window(model, int(length), up_w, up_h)
+                            if p2_win_f > 0:
+                                print(
+                                    f"[ComfyUI-H3-Bridge] Pass 2 fast refine (refs=stripped, guide={p2_guide_len}f, "
+                                    f"CCW={p2_win_f}/{p2_ov_f}f on {p2_vram_gb:.1f}GB)"
+                                )
+                                up_sampled, _ = self._sample_pass2_chained_ccw(
+                                    model=model,
+                                    conditioning=up_cond,
+                                    latent_image=up_latent,
+                                    noise_seed=int(noise_seed) + 1,
+                                    sampler_name=sampler_name,
+                                    scheduler=scheduler,
+                                    steps=int(latent_upscale_steps),
+                                    cfg=cfg,
+                                    denoise=0.3,
+                                    win_frames=p2_win_f,
+                                    ov_frames=p2_ov_f,
+                                    unique_id=unique_id,
+                                )
+                            else:
+                                print(
+                                    f"[ComfyUI-H3-Bridge] Pass 2 fast refine (refs=stripped, guide={p2_guide_len}f, single-pass)"
+                                )
                                 up_sampled, _ = self._sample_latent(
-                                    model=p2_model,
+                                    model=model,
                                     conditioning=up_cond,
                                     latent_image=up_latent,
                                     noise_seed=int(noise_seed) + 1,
@@ -1976,9 +2110,6 @@ class ComfyUIH3Bridge:
                                     cfg=cfg,
                                     denoise=0.3,
                                 )
-                            finally:
-                                _release_cloned_patcher(p2_model, model)
-                                p2_model = None
                             final_latent = up_sampled
                             del up_latent, up_cond, up_ref_cond_pre
                             _soft_free_vram()

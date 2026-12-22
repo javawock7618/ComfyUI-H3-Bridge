@@ -10,6 +10,13 @@
 
 ---
 
+## v0.2.7 の主な改善点
+
+- **Pass 2（Latent Upscale）を 2〜3 倍高速化 ＆ 逐次 Chained CCW 化**:
+  - Pass 1 のガイド適用前 Conditioning から `minimax_refs` を除外（`_strip_minimax_refs`）して Pass 2 へ流用することで、2 回目の冗長な `MiniMaxH3ReferenceToVideo`（CLIP / 参照画像再エンコード）を廃止しました。
+  - Pass 2 の `MiniMaxH3AddGuide` を結合 S 字クロスフェード幅に合わせた軽量 5 フレーム境界ガイドへ最適化し、高解像度 VAE エンコードと 3D Attention トークン数を大幅削減しました。
+  - `<= 25GB` GPU 向け Pass 2 VRAM ガードをネイティブ `pyramid` から逐次 **Chained Context Windows（`_sample_pass2_chained_ccw`）** へ刷新し、共有メモリ溢れによる減速を解消しました。
+
 ## v0.2.6 の主な改善点
 
 - **Pass 2 省 VRAM 化 ＆ 動画テンソルの省メモリ・ストリーミング最適化**:

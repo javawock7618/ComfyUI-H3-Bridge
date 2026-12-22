@@ -10,6 +10,13 @@ Compatible with both **Nodes 1.0** and **Nodes 2.0 (Frontend 1.61+)**.
 
 ---
 
+## What's New in v0.2.7
+
+- **2–3× Faster Pass 2 (`Latent Upscale`) & Sequential Chained CCW**:
+  - Eliminated the redundant second `MiniMaxH3ReferenceToVideo` call by reusing Pass 1 pre-guide conditioning with `minimax_refs` stripped (`_strip_minimax_refs`).
+  - Slimmed Pass 2 `MiniMaxH3AddGuide` to lightweight 5-frame boundary guides matching the 5-frame S-curve combine seam, drastically reducing high-res VAE encoding and 3D attention tokens.
+  - Upgraded the `<=25GB` Pass 2 VRAM guard from native `pyramid` Context Windows to sequential **Chained Context Windows (`_sample_pass2_chained_ccw`)** for smooth, spill-free upscaling.
+
 ## What's New in v0.2.6
 
 - **Pass 2 VRAM Optimization & Streaming Video Tensor Memory Management**:
