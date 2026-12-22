@@ -10,6 +10,12 @@
 
 ---
 
+## v0.2.6 の主な改善点
+
+- **Pass 2 省 VRAM 化 ＆ 動画テンソルの省メモリ・ストリーミング最適化**:
+  - 一時クローンした `ModelPatcher` のクリーン解放（`_release_cloned_patcher`）および Pass 2（Latent Upscale）直前の Pass 1 中間 Latent・Conditioning 早期解放を追加し、共有 GPU メモリへの VRAM 溢れによる速度低下と `Potential memory leak detected` によるフル GC ストールを解消しました。
+  - 全フレーム一括の中間 `float32` 複製を廃し、事前確保 `torch.empty` バッファ＋インプレース演算＋`torch.inference_mode()` およびフェーズ境界での明示的 `del` + `gc.collect()` により、長尺動画結合時のピーク RAM を大幅に削減しました。
+
 ## v0.2.4 の主な修正点
 
 - **`Src Audio Driven` 有効時の `MiniMaxH3AddGuide` 映像 `noise_mask` 保持修正**:

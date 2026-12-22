@@ -10,6 +10,12 @@ Compatible with both **Nodes 1.0** and **Nodes 2.0 (Frontend 1.61+)**.
 
 ---
 
+## What's New in v0.2.6
+
+- **Pass 2 VRAM Optimization & Streaming Video Tensor Memory Management**:
+  - Added clean cloned `ModelPatcher` release (`_release_cloned_patcher`) and early liberation of Pass 1 intermediate latents/conditionings before Pass 2 (`Latent Upscale`) to prevent VRAM spillover into shared GPU memory and eliminate `Potential memory leak detected` GC stalls.
+  - Replaced full-clip `float32` temporary spikes with pre-allocated `torch.empty` buffers, in-place scaling/blending, and `torch.inference_mode()` around heavy tensor assembly, paired with explicit `del` + `gc.collect()` at phase boundaries.
+
 ## What's New in v0.2.4
 
 - **Fixed `MiniMaxH3AddGuide` Video `noise_mask` Preservation under `Src Audio Driven`**:

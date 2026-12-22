@@ -119,6 +119,145 @@ def _soft_free_vram():
                 pass
 
 
+def _get_total_vram_gb() -> float:
+    try:
+        if torch.cuda.is_available():
+            import comfy.model_management as mm
+            dev = mm.get_torch_device()
+            return float(torch.cuda.get_device_properties(dev).total_memory) / float(1024 ** 3)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _release_cloned_patcher(patcher, original_patcher):
+    """Unload and detach temporary cloned ModelPatcher from ComfyUI's current_loaded_models."""
+    if patcher is None or patcher is original_patcher:
+        return
+    unloaded = False
+    try:
+        import comfy.model_management as mm
+        loaded = getattr(mm, "current_loaded_models", None)
+        if isinstance(loaded, list):
+            for idx in range(len(loaded) - 1, -1, -1):
+                lm = loaded[idx]
+                if getattr(lm, "model", None) is patcher:
+                    try:
+                        lm.model_unload()
+                    except Exception:
+                        pass
+                    loaded.pop(idx)
+                    unloaded = True
+    except Exception:
+        pass
+    try:
+        opts = getattr(patcher, "model_options", None)
+        if isinstance(opts, dict):
+            opts.pop("context_handler", None)
+            opts["transformer_options"] = {}
+            for k in list(opts.keys()):
+                if k != "transformer_options":
+                    opts.pop(k, None)
+    except Exception:
+        pass
+    try:
+        for attr in ("wrappers", "callbacks"):
+            d = getattr(patcher, attr, None)
+            if isinstance(d, dict):
+                d.clear()
+    except Exception:
+        pass
+    if unloaded:
+        _soft_free_vram()
+
+
+def _has_existing_context_windows(model) -> bool:
+    try:
+        opts = getattr(model, "model_options", None)
+        if isinstance(opts, dict) and opts.get("context_handler") is not None:
+            return True
+        wrappers = getattr(model, "wrappers", None)
+        if isinstance(wrappers, dict):
+            for wk, wmap in wrappers.items():
+                if "outer_sample" in str(wk).lower() and isinstance(wmap, dict) and "h3_context_chain_ccw" in wmap:
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def _apply_pass2_auto_context_windows(model, total_frames: int, up_w: int, up_h: int):
+    """Automatically apply ComfyUI native Context Windows during high-res Pass 2 on <=25GB VRAM GPUs
+    (including 16GB and 24GB RTX 3090/4090) when no upstream context window / CCW wrapper is attached.
+    Prevents VRAM from spilling into slow shared system memory during Latent Upscale."""
+    if _has_existing_context_windows(model):
+        return model
+    vram_gb = _get_total_vram_gb()
+    if vram_gb <= 0.0 or vram_gb > 25.0:
+        return model
+    mp = (float(up_w) * float(up_h)) / 1_000_000.0
+    if vram_gb <= 18.0:
+        if mp >= 1.80:
+            win_frames, ov_frames = 73, 22
+        elif mp >= 1.20:
+            win_frames, ov_frames = 90, 22
+        else:
+            return model
+    else:
+        # 24GB class (e.g. RTX 3090 / 4090)
+        if mp >= 1.80:
+            win_frames, ov_frames = 90, 22
+        elif mp >= 1.20:
+            win_frames, ov_frames = 107, 22
+        else:
+            return model
+    if int(total_frames) <= win_frames:
+        return model
+    try:
+        from comfy import context_windows as cw
+        k_w = max(1, (win_frames - 5) // 17)
+        k_ov = max(0, (ov_frames - 5) // 17)
+        ctx_len_lat = 5 * k_w + 2
+        ctx_ov_lat = min(5 * k_ov + 2, max(2, ctx_len_lat - 5))
+        m = model.clone()
+        schedule = cw.get_matching_context_schedule(cw.ContextSchedules.STATIC_STANDARD)
+        fuse = cw.get_matching_fuse_method("pyramid")
+        handler_kwargs = {
+            "context_schedule": schedule,
+            "fuse_method": fuse,
+            "context_length": ctx_len_lat,
+            "context_overlap": ctx_ov_lat,
+            "context_stride": 1,
+            "closed_loop": False,
+            "dim": 2,
+            "freenoise": True,
+        }
+        try:
+            sig = inspect.signature(cw.IndexListContextHandler.__init__)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            for k, v in (
+                ("cond_retain_index_list", []),
+                ("split_conds_to_windows", False),
+                ("latent_retain_index_list", []),
+                ("causal_window_fix", False),
+            ):
+                if has_varkw or k in sig.parameters:
+                    handler_kwargs[k] = v
+        except Exception:
+            pass
+        m.model_options["context_handler"] = cw.IndexListContextHandler(**handler_kwargs)
+        cw.create_prepare_sampling_wrapper(m)
+        cw.create_sampler_sample_wrapper(m)
+        print(
+            f"[ComfyUI-H3-Bridge] Pass 2 VRAM guard ({vram_gb:.1f}GB): enabled native Context Windows "
+            f"(len={win_frames}f/{ctx_len_lat}lat, ov={ov_frames}f/{ctx_ov_lat}lat) for {up_w}x{up_h} ({total_frames}f)"
+        )
+        return m
+    except Exception as e:
+        print(f"[ComfyUI-H3-Bridge] Pass 2 auto Context Windows skipped: {e}")
+        return model
+
+
 def _sanitize_audio_dict(audio_dict: dict) -> dict:
     if not isinstance(audio_dict, dict):
         return audio_dict
@@ -639,7 +778,7 @@ def _apply_source_audio_driven_latent(
         return out_latent, True, a_lat_aligned.detach().to("cpu")
 
 
-def _apply_deflicker(frames: torch.Tensor, strength: float = 0.35, optical_flow_model=None) -> torch.Tensor:
+def _apply_deflicker(frames: torch.Tensor, strength: float = 0.35, optical_flow_model=None, in_place: bool = False) -> torch.Tensor:
     if frames is None or not isinstance(frames, torch.Tensor) or frames.shape[0] <= 1:
         return frames
     s = max(0.0, min(1.0, float(strength)))
@@ -659,7 +798,10 @@ def _apply_deflicker(frames: torch.Tensor, strength: float = 0.35, optical_flow_
         return torch.clamp(deflicker_res[0].to(torch.float32), 0.0, 1.0)
 
     with torch.no_grad():
-        out = frames.to(device="cpu", dtype=torch.float32).clone()
+        if in_place and frames.device.type == "cpu" and frames.dtype == torch.float32 and frames.is_contiguous():
+            out = frames
+        else:
+            out = frames.to(device="cpu", dtype=torch.float32).clone()
         n_f = int(out.shape[0])
         frame_means = torch.empty((n_f,), dtype=torch.float32)
         for i in range(n_f):
@@ -991,24 +1133,51 @@ class ComfyUIH3Bridge:
             import cv2
 
             cap = cv2.VideoCapture(full_path)
-            if cap.isOpened():
-                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                frames = []
-                if total_frames > 0:
-                    s_idx = max(0, min(total_frames - 1, int(total_frames * trim_start_ratio)))
-                    e_idx = max(s_idx + 1, min(total_frames, int(total_frames * trim_end_ratio)))
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, s_idx)
-                    cur = s_idx
-                    while cur < e_idx:
-                        ret, frame = cap.read()
-                        if not ret:
-                            break
-                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-                        frames.append(rgb)
-                        cur += 1
+            try:
+                if cap.isOpened():
+                    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    if total_frames > 0:
+                        s_idx = max(0, min(total_frames - 1, int(total_frames * trim_start_ratio)))
+                        e_idx = max(s_idx + 1, min(total_frames, int(total_frames * trim_end_ratio)))
+                        expected_n = max(1, e_idx - s_idx)
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, s_idx)
+                        cur = s_idx
+                        written = 0
+                        buf_f32 = None
+                        u8_chunk = []
+                        chunk_limit = 64
+
+                        def _flush_chunk():
+                            nonlocal written, buf_f32
+                            if not u8_chunk:
+                                return
+                            c_len = len(u8_chunk)
+                            if buf_f32 is None:
+                                h0, w0 = int(u8_chunk[0].shape[0]), int(u8_chunk[0].shape[1])
+                                buf_f32 = torch.empty((expected_n, h0, w0, 3), dtype=torch.float32)
+                            with torch.inference_mode():
+                                sub = torch.from_numpy(np.stack(u8_chunk, axis=0)).to(dtype=torch.float32)
+                                sub.mul_(1.0 / 255.0)
+                                buf_f32[written : written + c_len].copy_(sub)
+                                del sub
+                            written += c_len
+                            u8_chunk.clear()
+
+                        while cur < e_idx:
+                            ret, frame = cap.read()
+                            if not ret or frame is None:
+                                break
+                            u8_chunk.append(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                            cur += 1
+                            if len(u8_chunk) >= chunk_limit:
+                                _flush_chunk()
+                        _flush_chunk()
+
+                        if buf_f32 is not None and written > 0:
+                            img_tensor = buf_f32 if written == expected_n else buf_f32[:written].clone()
+                            del buf_f32
+            finally:
                 cap.release()
-                if frames:
-                    img_tensor = torch.from_numpy(np.stack(frames, axis=0))
         except Exception:
             pass
 
@@ -1665,6 +1834,7 @@ class ComfyUIH3Bridge:
 
         # Free Pass 1 intermediate video tensors before sampling to reduce peak RAM/VRAM
         del guide_start_frames, guide_end_frames, resolved_refs
+        gc.collect()
 
         _send_h3_progress(unique_id, "Sampling...", 0.40)
         sampled_latent, denoised_latent = self._sample_latent(
@@ -1790,18 +1960,25 @@ class ComfyUIH3Bridge:
                                 )
 
                             del g_start_up_frames, g_end_up_frames
+                            gc.collect()
+                            _soft_free_vram()
 
-                            up_sampled, _ = self._sample_latent(
-                                model=model,
-                                conditioning=up_cond,
-                                latent_image=up_latent,
-                                noise_seed=int(noise_seed) + 1,
-                                sampler_name=sampler_name,
-                                scheduler=scheduler,
-                                steps=int(latent_upscale_steps),
-                                cfg=cfg,
-                                denoise=0.3,
-                            )
+                            p2_model = _apply_pass2_auto_context_windows(model, int(length), up_w, up_h)
+                            try:
+                                up_sampled, _ = self._sample_latent(
+                                    model=p2_model,
+                                    conditioning=up_cond,
+                                    latent_image=up_latent,
+                                    noise_seed=int(noise_seed) + 1,
+                                    sampler_name=sampler_name,
+                                    scheduler=scheduler,
+                                    steps=int(latent_upscale_steps),
+                                    cfg=cfg,
+                                    denoise=0.3,
+                                )
+                            finally:
+                                _release_cloned_patcher(p2_model, model)
+                                p2_model = None
                             final_latent = up_sampled
                             del up_latent, up_cond, up_ref_cond_pre
                             _soft_free_vram()
@@ -1832,6 +2009,7 @@ class ComfyUIH3Bridge:
 
         cut_img_out = _resize_image_batch_to(cut_img, out_width, out_height)
         del cut_img
+        gc.collect()
 
         if enable_deflicker:
             _send_h3_progress(unique_id, "Deflickering...", 0.91)
@@ -1839,6 +2017,7 @@ class ComfyUIH3Bridge:
                 cut_img_out,
                 strength=float(deflicker_strength),
                 optical_flow_model=optical_flow_model,
+                in_place=True,
             )
 
         if not did_upscale:
