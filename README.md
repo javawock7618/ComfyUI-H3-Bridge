@@ -10,18 +10,16 @@ Compatible with both **Nodes 1.0** and **Nodes 2.0 (Frontend 1.61+)**.
 
 ---
 
-## What's New in v0.2.7
+## What's New in v0.2.8
 
-- **2–3× Faster Pass 2 (`Latent Upscale`) & Sequential Chained CCW**:
-  - Eliminated the redundant second `MiniMaxH3ReferenceToVideo` call by reusing Pass 1 pre-guide conditioning with `minimax_refs` stripped (`_strip_minimax_refs`).
-  - Slimmed Pass 2 `MiniMaxH3AddGuide` to lightweight 5-frame boundary guides matching the 5-frame S-curve combine seam, drastically reducing high-res VAE encoding and 3D attention tokens.
-  - Upgraded the `<=25GB` Pass 2 VRAM guard from native `pyramid` Context Windows to sequential **Chained Context Windows (`_sample_pass2_chained_ccw`)** for smooth, spill-free upscaling.
-
-## What's New in v0.2.6
-
-- **Pass 2 VRAM Optimization & Streaming Video Tensor Memory Management**:
-  - Added clean cloned `ModelPatcher` release (`_release_cloned_patcher`) and early liberation of Pass 1 intermediate latents/conditionings before Pass 2 (`Latent Upscale`) to prevent VRAM spillover into shared GPU memory and eliminate `Potential memory leak detected` GC stalls.
-  - Replaced full-clip `float32` temporary spikes with pre-allocated `torch.empty` buffers, in-place scaling/blending, and `torch.inference_mode()` around heavy tensor assembly, paired with explicit `del` + `gc.collect()` at phase boundaries.
+- **Mute Source Audio (`Mute Src Audio`, Default OFF)**:
+  - Added a **`Mute Src Audio`** toggle right below `Src Audio Driven` in the Sampler panel (automatically disables `Src Audio Driven` when enabled; saved in `timeline_state`).
+  - Zeroes out source video audio even when the source video has sound, omits audio guides from `MiniMaxH3AddGuide`, and lets MiniMax-H3 freely generate fresh bridge audio.
+- **Silent Source Video Audio Generation Fix**:
+  - Automatically detects silent or no-audio-track source videos (`≤ -60 dBFS`) and omits silent audio guides from Pass 1 & Pass 2 `MiniMaxH3AddGuide` so MiniMax-H3 generates bridge audio instead of locking the span to silence.
+  - Matches silent placeholder duration to the loaded video's real frame count and FPS, and automatically resamples mismatched sample rates (e.g., 44.1 kHz vs. 48 kHz) during overlap audio assembly.
+- **`a_retake` Audio Sync Fix**:
+  - Aligned generated bridge audio duration strictly to the interior retake span when `Src Audio Driven` is OFF or `Mute Src Audio` is ON, preventing drift on the trailing segment.
 
 ## What's New in v0.2.4
 

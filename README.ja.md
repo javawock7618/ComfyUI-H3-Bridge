@@ -10,18 +10,16 @@
 
 ---
 
-## v0.2.7 の主な改善点
+## v0.2.8 の主な新機能・修正点
 
-- **Pass 2（Latent Upscale）を 2〜3 倍高速化 ＆ 逐次 Chained CCW 化**:
-  - Pass 1 のガイド適用前 Conditioning から `minimax_refs` を除外（`_strip_minimax_refs`）して Pass 2 へ流用することで、2 回目の冗長な `MiniMaxH3ReferenceToVideo`（CLIP / 参照画像再エンコード）を廃止しました。
-  - Pass 2 の `MiniMaxH3AddGuide` を結合 S 字クロスフェード幅に合わせた軽量 5 フレーム境界ガイドへ最適化し、高解像度 VAE エンコードと 3D Attention トークン数を大幅削減しました。
-  - `<= 25GB` GPU 向け Pass 2 VRAM ガードをネイティブ `pyramid` から逐次 **Chained Context Windows（`_sample_pass2_chained_ccw`）** へ刷新し、共有メモリ溢れによる減速を解消しました。
-
-## v0.2.6 の主な改善点
-
-- **Pass 2 省 VRAM 化 ＆ 動画テンソルの省メモリ・ストリーミング最適化**:
-  - 一時クローンした `ModelPatcher` のクリーン解放（`_release_cloned_patcher`）および Pass 2（Latent Upscale）直前の Pass 1 中間 Latent・Conditioning 早期解放を追加し、共有 GPU メモリへの VRAM 溢れによる速度低下と `Potential memory leak detected` によるフル GC ストールを解消しました。
-  - 全フレーム一括の中間 `float32` 複製を廃し、事前確保 `torch.empty` バッファ＋インプレース演算＋`torch.inference_mode()` およびフェーズ境界での明示的 `del` + `gc.collect()` により、長尺動画結合時のピーク RAM を大幅に削減しました。
+- **ソース音声ミュート（`Mute Src Audio`・既定 OFF）**:
+  - 右パネルの `Src Audio Driven` 直下に **`Mute Src Audio`** トグルを追加しました（ON にすると `Src Audio Driven` は自動で無効化・`timeline_state` 保存）。
+  - ソース動画が有音であってもソース側の音声を無音化し、`MiniMaxH3AddGuide` の音声ガイドと音駆動をバイパスして、Bridge 区間の音声を MiniMax-H3 に新規生成させます。
+- **無音ビデオソース時の Bridge 音声生成修正**:
+  - 音声トラック無し動画や実質無音（`-60 dBFS` 以下）のソース動画を自動判別し、Pass 1・Pass 2 の `MiniMaxH3AddGuide` へ無音ガイドを渡さないように修正しました。これにより無音ソースでも H3 が Bridge 音声を正常に生成・出力します。
+  - 音声トラック無し動画の無音尺を実フレーム数・実 FPS に完全同期させ、結合時に異なるサンプルレート（例：44.1kHz と 48kHz）を自動リサンプルするように改善しました。
+- **`a_retake`（音駆動 OFF / ミュート時）の音声尺同期修正**:
+  - `17k+5` 切り上げで生成音声が長くなった場合でも、後半セグメントの音声がズレないよう結合前に厳密な尺合わせを行うように修正しました。
 
 ## v0.2.4 の主な修正点
 
